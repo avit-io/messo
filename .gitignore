@@ -1,0 +1,6 @@
+# Build products
+*.elc
+/result
+/result-*
+# Sessions
+messo.eld

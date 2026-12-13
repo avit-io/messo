@@ -1,0 +1,429 @@
+;;; messo.el --- A local model that acts on the world only through concione  -*- lexical-binding: t; -*-
+
+;; Version: 0.1.0
+;; Package-Requires: ((emacs "30.1") (sinopia "0.1.0"))
+;; Keywords: tools, processes
+;; URL: https://github.com/avit-io/messo
+
+;;; Commentary:
+;; The messenger.  A model served by llama-server is given a task, and it can do one thing:
+;; write messages to concione.  It is held to that three times.
+;;
+;; - The grammar: what it writes is sampled in the grammar of the messages (`messo-grammar'),
+;;   made from what concione says there is, (catalog) and (verbs OBJECT).  It cannot write
+;;   anything else, not even a message to a verb that is not there.
+;; - The leash: the plan of messo runs two commands, concione and the curl that asks the
+;;   model, and reads and writes one file, the session (`messo-leash').  Any other effect is
+;;   refused, whatever builds it.
+;; - The human: each message is first sent dry.  What only reads is answered there, and the
+;;   answer goes back to the model.  What would change something is not sent: messo says it,
+;;   with the prediction of concione, and leaves with 3.  Only the human sends it, with
+;;   --approve, which is --yes for concione; or refuses it, with --refuse.  The model never
+;;   has --yes.
+;;
+;; The session is a file of Lisp, written after every turn: the task, the catalog, the turns,
+;; and the message that waits for the human.  Without a task messo goes on from it.
+;;
+;; Exit codes: 0 the model said its last words, 1 something failed, 2 the call is wrong, 3 a
+;; message waits for the human, 4 the turns are over.
+;;
+;; In Emacs, M-x messo does the same in the buffer *messo*, and asks with `y-or-n-p'.
+;; ponytail: it is synchronous, and Emacs waits for the model.
+
+;;; Code:
+
+(require 'seq)
+(require 'subr-x)
+(require 'sinopia-sum)
+(require 'sinopia-codec)
+(require 'sinopia-effect)
+(require 'messo-grammar)
+(require 'messo-model)
+
+(defgroup messo nil
+  "A local model that acts on the world only through concione."
+  :group 'tools)
+
+(defcustom messo-server "http://127.0.0.1:8080"
+  "Where llama-server is."
+  :type 'string)
+
+(defcustom messo-concione "concione"
+  "The command of concione: the one that knows the objects and compositions."
+  :type 'string)
+
+(defcustom messo-session-file (locate-user-emacs-file "messo.eld")
+  "The file of the session of M-x messo."
+  :type 'file)
+
+(defcustom messo-turns 12
+  "How many messages the model may write in a call."
+  :type 'natnum)
+
+(defcustom messo-think nil
+  "Whether the model thinks before each message: better, and slower."
+  :type 'boolean)
+
+(defconst messo--kept-turns 16
+  "How many of the last turns the model sees: the older ones are left out.")
+
+(defconst messo--answer-limit 4000
+  "How long an answer of concione the model is given, in characters.")
+
+;;;; Saying, and leaving
+
+(defun messo--fail (text &optional code)
+  "The plan that says TEXT on stderr and leaves with CODE, or with 1."
+  (list (sinopia-effect-say (concat text "\n")) (sinopia-effect-exit (or code 1))))
+
+(defun messo--line (value)
+  "The plan that prints VALUE as a line of Lisp."
+  (list (sinopia-effect-out (format "%S\n" value))))
+
+;;;; The leash
+
+(defun messo--argv (command)
+  "The arguments of COMMAND: a list of them, or (input SECRET ARGV)."
+  (pcase command (`(input ,_ ,argv) argv) (_ command)))
+
+(defun messo-leash (plan allowed)
+  "PLAN, where each effect that ALLOWED refuses is not done.
+ALLOWED takes an effect that reads, runs or writes, and says whether it may be
+done.  One that may not is said, and the plan leaves there with 1.  The plans
+that the readings go on with are held in the same way."
+  ;; `cond', not `pcase', so that `next' is a tail call: see `sinopia-effect--fold'.
+  (named-let next ((rest plan) (done nil))
+    (let* ((effect (car rest))
+           (tag (car-safe effect)))
+      (cond ((null rest) (reverse done))
+            ((and (memq tag '(read ask run live write)) (not (funcall allowed effect)))
+             (append (reverse done)
+                     (messo--fail (format "messo: refused, it acts only through concione: %s %S"
+                                          tag (if (eq tag 'write) (nth 1 effect)
+                                                (messo--argv (nth 1 effect)))))))
+            ((memq tag '(read ask run live))
+             (pcase-let ((`(,_ ,what ,k) effect))
+               (next (cdr rest)
+                     (cons (list tag what (lambda (result) (messo-leash (funcall k result) allowed)))
+                           done))))
+            (t (next (cdr rest) (cons effect done)))))))
+
+(defun messo--curl (options)
+  "The command that asks the model of OPTIONS, the request on its input."
+  (list "curl" "-sS" "--fail-with-body" "--max-time" "900"
+        "-H" "Content-Type: application/json" "--data-binary" "@-"
+        (concat (string-remove-suffix "/" (plist-get options :server)) "/completion")))
+
+(defun messo--allowed (options)
+  "What messo of OPTIONS may do: see `messo-leash'."
+  (lambda (effect)
+    (pcase effect
+      (`(,(or 'ask 'run 'live) ,command ,_)
+       (let ((argv (messo--argv command)))
+         (or (equal (car argv) (plist-get options :concione))
+             (equal argv (messo--curl options)))))
+      (`(read ,path ,_) (member path (list (plist-get options :session) sinopia-effect-stdin)))
+      (`(write ,path ,_) (equal path (plist-get options :session)))
+      (_ nil))))
+
+;;;; Concione
+
+(defun messo--concione (options how args k)
+  "The plan that asks concione of OPTIONS with ARGS, then K of its result.
+HOW is `ask' for what only reads, `live' for what changes, which is shown as it
+comes."
+  (let ((argv (cons (plist-get options :concione) args)))
+    (list (if (eq how 'live) (sinopia-effect-live argv k) (sinopia-effect-ask argv k)))))
+
+(defun messo--read-lines (text)
+  "The values of TEXT, one a line, as concione prints them.
+Lines that do not read are left out."
+  (seq-keep (lambda (line)
+              (pcase (sinopia-try (lambda () (read-from-string line)))
+                (`(ok (,value . ,_)) value)))
+            (split-string text "\n" t)))
+
+(defun messo--catalog (options k)
+  "The plan that asks concione of OPTIONS what there is.
+Then K of the verbs and the compositions."
+  (messo--concione
+   options 'ask '("(catalog)")
+   (lambda (result)
+     (pcase result
+       (`(ok ,text)
+        (let* ((values (messo--read-lines text))
+               (objects (seq-keep (lambda (value) (pcase value (`(object ,name ,_) name))) values))
+               (compositions (seq-keep (lambda (value) (pcase value (`(composition . ,composition) composition)))
+                                       values)))
+          (named-let each ((objects objects) (verbs nil))
+            (if (null objects)
+                (funcall k (reverse verbs) compositions)
+              (messo--concione
+               options 'ask (list (format "(verbs %s)" (car objects)))
+               (lambda (result)
+                 (pcase result
+                   (`(ok ,text)
+                    (each (cdr objects)
+                          (append (reverse (seq-keep (lambda (value) (pcase value (`(verb . ,verb) verb)))
+                                                     (messo--read-lines text)))
+                                  verbs)))
+                   (_ (messo--fail (format "[ERROR] concione does not say the verbs of %s: %s"
+                                           (car objects) (messo--why result)))))))))))
+       (_ (messo--fail (format "[ERROR] concione does not say what there is: %s" (messo--why result))))))))
+
+(defun messo--why (result)
+  "Why RESULT, of a command, is not ok, on one line."
+  (pcase result
+    (`(err (exit ,code ,out ,error))
+     (format "%s (%s)" (string-join (split-string (concat out "\n" error) "\n" t) " ") code))
+    (`(err ,reason) (format "%S" reason))
+    (_ (format "%S" result))))
+
+;;;; The turns
+
+(defun messo--answer (text)
+  "What the model is given of TEXT, what concione printed: its lines of Lisp.
+What a verb prints as it runs is not for the model; a prediction is."
+  (let ((answer (string-join (seq-filter (lambda (line) (or (string-prefix-p "(" line)
+                                                            (string-prefix-p "would " line)))
+                                         (split-string text "\n" t))
+                             "\n")))
+    (cond ((string-empty-p answer) "(nothing)")
+          ((> (length answer) messo--answer-limit)
+           (concat (substring answer 0 messo--answer-limit) "\n(cut)"))
+          (t answer))))
+
+(defun messo--failed (result)
+  "What the model is given of RESULT, of concione, that is not ok."
+  (pcase result
+    (`(err (exit ,code ,out ,error))
+     (let ((before (messo--answer out)))
+       (concat (if (equal before "(nothing)") "" (concat before "\n"))
+               (format "%S" (list 'failed code (string-trim error))))))
+    (_ (format "%S" (list 'failed 1 (messo--why result))))))
+
+(defun messo--changes-p (text)
+  "Whether TEXT, what concione printed dry, says that something would change."
+  (seq-some (lambda (line) (and (string-prefix-p "(step " line)
+                                (or (string-search "(predicted " line)
+                                    (string-search "(unpredictable)" line))))
+            (split-string text "\n" t)))
+
+(defun messo--sendable (session message)
+  "Whether MESSAGE is one the model of SESSION may send: `say', `send', or nil."
+  (pcase message
+    (`(say ,(pred stringp)) 'say)
+    (`(,(and head (pred symbolp)) . ,pairs)
+     (and (proper-list-p pairs)
+          (seq-every-p (lambda (pair) (and (consp pair) (symbolp (car pair)) (stringp (cdr pair)))) pairs)
+          (or (seq-find (lambda (verb) (and (eq (car verb) head) (messo-grammar-usable-p verb)))
+                        (plist-get session :verbs))
+              (assq head (plist-get session :compositions)))
+          'send))))
+
+(defun messo--with-turn (session text answer)
+  "SESSION, with the turn of TEXT and ANSWER at the end."
+  (plist-put (copy-sequence session) :turns (append (plist-get session :turns) (list (cons text answer)))))
+
+(defun messo--save (options session rest)
+  "The plan that writes SESSION to the file of OPTIONS, then REST."
+  (cons (sinopia-effect-write (plist-get options :session)
+                              (concat ";; -*- mode: lisp-data -*-\n" (pp-to-string session)))
+        rest))
+
+(defun messo--wait (options session)
+  "The plan that says the message of SESSION that waits for the human.
+It leaves with 3."
+  (messo--save
+   options session
+   (append (messo--line (list 'proposed (plist-get session :pending)))
+           (list (sinopia-effect-out (plist-get session :prediction)))
+           (messo--line '(waiting "messo --approve sends it, messo --refuse does not"))
+           (list (sinopia-effect-exit 3)))))
+
+(defun messo--ask-model (options session k)
+  "The plan that asks the model of OPTIONS its next message in SESSION.
+Then K of the result."
+  (let* ((think (plist-get options :think))
+         (turns (last (plist-get session :turns) messo--kept-turns))
+         (prompt (messo-model-prompt (plist-get session :verbs) (plist-get session :compositions)
+                                     (plist-get session :task) turns think))
+         (grammar (messo-grammar (plist-get session :verbs) (plist-get session :compositions) think)))
+    (list (sinopia-effect-ask
+           (sinopia-effect-input
+            ;; Not a secret: the request goes on the standard input of curl, where it may be long.
+            (sinopia-secret "request" (messo-model-request prompt grammar think))
+            (messo--curl options))
+           (lambda (result)
+             (pcase result
+               (`(ok ,json) (funcall k (messo-model-content json)))
+               (_ (messo--fail (format "[ERROR] the model does not answer at %s: %s"
+                                       (plist-get options :server) (messo--why result))))))))))
+
+(defun messo--go (options session turns)
+  "The plan of the next turns of SESSION, of OPTIONS.
+TURNS messages are already written in this call."
+  (if (>= turns (plist-get options :turns))
+      (messo--save options session
+                   (append (messo--line (list 'stopped (format "%d messages, and no last words" turns)))
+                           (list (sinopia-effect-exit 4))))
+    (messo--ask-model
+     options session
+     (lambda (content)
+       (pcase (pcase content (`(ok ,text) (messo-model-message text)) (_ content))
+         (`(err ,reason)
+          ;; Only a server that does not keep to the grammar gives this: the model is told.
+          (let* ((text (pcase reason (`(not-a-message ,text) text) (_ (format "%S" reason))))
+                 (session (messo--with-turn session text (format "%S" '(not-a-message "one message, as the rules say")))))
+            (append (messo--line (list 'not-a-message text))
+                    (messo--save options session (messo--go options session (1+ turns))))))
+         (`(ok ,message)
+          (let ((text (format "%S" message)))
+            (pcase (messo--sendable session message)
+              ('say
+               (let ((session (plist-put (messo--with-turn session text "(said)") :said (cadr message))))
+                 (messo--save options session
+                              (append (messo--line message) (list (sinopia-effect-exit 0))))))
+              ('send
+               (cons (sinopia-effect-out (format "%S\n" (list 'sent message)))
+                     (messo--concione
+                      options 'ask (list "--dry-run" text)
+                      (lambda (result)
+                        (pcase result
+                          ((and `(ok ,out) (guard (messo--changes-p out)))
+                           (messo--wait options (plist-put (plist-put (copy-sequence session) :pending text)
+                                                          :prediction out)))
+                          (`(ok ,out)
+                           (let ((session (messo--with-turn session text (messo--answer out))))
+                             (cons (sinopia-effect-out out)
+                                   (messo--save options session (messo--go options session (1+ turns))))))
+                          (`(err (exit . ,_))
+                           (let ((session (messo--with-turn session text (messo--failed result))))
+                             (append (messo--line (list 'failed text))
+                                     (messo--save options session (messo--go options session (1+ turns))))))
+                          (_ (messo--fail (format "[ERROR] concione does not start: %s" (messo--why result)))))))))
+              (_
+               (let ((session (messo--with-turn session text (format "%S" '(not-a-message "no such verb or composition")))))
+                 (messo--save options session (messo--go options session (1+ turns)))))))))))))
+
+(defun messo--resume (options session)
+  "The plan that goes on with SESSION, of OPTIONS."
+  (let ((pending (plist-get session :pending))
+        (clear (lambda (session) (seq-reduce (lambda (session key) (plist-put session key nil))
+                                             '(:pending :prediction) (copy-sequence session)))))
+    (cond ((and pending (plist-get options :approve))
+           (append
+            (messo--line (list 'sent (car (read-from-string pending))))
+            (messo--concione
+             options 'live (list "--yes" pending)
+             (lambda (result)
+               (let ((session (messo--with-turn (funcall clear session) pending
+                                                (pcase result
+                                                  (`(ok ,out) (messo--answer out))
+                                                  (_ (messo--failed result))))))
+                 (messo--save options session (messo--go options session 1)))))))
+          ((and pending (plist-get options :refuse))
+           (let ((session (messo--with-turn (funcall clear session) pending
+                                            (format "%S" '(refused "the human did not want it sent")))))
+             (append (messo--line (list 'refused (car (read-from-string pending))))
+                     (messo--save options session (messo--go options session 0)))))
+          (pending (messo--wait options session))
+          ((plist-get options :approve)
+           (messo--fail "messo: no message waits for the human" 2))
+          ((plist-get session :said)
+           (messo--line (list 'say (plist-get session :said))))
+          (t (messo--go options session 0)))))
+
+(defun messo--session (text)
+  "The session that TEXT holds, as a result."
+  (pcase (sinopia-try (lambda () (car (read-from-string text))))
+    (`(ok ,(and session (pred plistp) (guard (stringp (plist-get session :task)))))
+     (sinopia-ok session))
+    (_ (sinopia-err 'not-a-session))))
+
+(defun messo-plan (options task)
+  "The plan of messo with OPTIONS: TASK, or without it the session that goes on.
+OPTIONS is a plist: :server, :concione, :session, :turns, :think, :approve and
+:refuse, as the options of the script say."
+  (messo-leash
+   (if task
+       (messo--catalog options
+                       (lambda (verbs compositions)
+                         (messo--go options (list :task task :verbs verbs :compositions compositions :turns nil)
+                                    0)))
+     (list (sinopia-effect-read
+            (plist-get options :session)
+            (lambda (read)
+              (pcase (pcase read (`(ok ,text) (messo--session text)) (_ read))
+                (`(ok ,session) (messo--resume options session))
+                (_ (messo--fail (format "messo: no session in %s: give it a task" (plist-get options :session))
+                                2)))))))
+   (messo--allowed options)))
+
+;;;; The script
+
+(defconst messo-options
+  '((server value "where llama-server is")
+    (concione value "the command of concione")
+    (session value "the file of the session")
+    (turns value "how many messages the model may write")
+    (think flag "the model thinks before each message")
+    (approve flag "send the message that waits")
+    (refuse flag "do not send it, and tell the model"))
+  "The options of messo.")
+
+(defconst messo-usage
+  (concat "usage: messo [--server URL] [--concione CMD] [--session FILE] [--turns N] [--think] TASK\n"
+          "       messo [OPTIONS] [--approve | --refuse]     goes on with the session")
+  "What is said to a call that is wrong.")
+
+(defun messo-script (input)
+  "The plan of the script messo for INPUT: see `messo-usage'."
+  (pcase (sinopia-try (lambda () (sinopia-flags-parse messo-options (sinopia-script-input-argv input))))
+    (`(ok (,flags ,arguments))
+     (let ((turns (string-to-number (or (alist-get 'turns flags) (number-to-string messo-turns))))
+           (options (list :server (or (alist-get 'server flags) messo-server)
+                          :concione (or (alist-get 'concione flags) messo-concione)
+                          :session (or (alist-get 'session flags) "messo.eld")
+                          :think (alist-get 'think flags)
+                          :approve (alist-get 'approve flags)
+                          :refuse (alist-get 'refuse flags))))
+       (cond ((< turns 1) (messo--fail messo-usage 2))
+             ((and (plist-get options :approve) (plist-get options :refuse)) (messo--fail messo-usage 2))
+             ((and arguments (or (plist-get options :approve) (plist-get options :refuse)))
+              (messo--fail messo-usage 2))
+             ((cdr arguments) (messo--fail messo-usage 2))
+             (t (messo-plan (plist-put options :turns turns) (car arguments))))))
+    (_ (messo--fail messo-usage 2))))
+
+;;;; In Emacs
+
+(defun messo--options ()
+  "The options of M-x messo, from the variables of the group `messo'."
+  (list :server messo-server :concione messo-concione :session (expand-file-name messo-session-file)
+        :turns messo-turns :think messo-think))
+
+;;;###autoload
+(defun messo (task)
+  "Give TASK to the messenger, in the buffer *messo*.
+With an empty TASK it goes on with the session.  A message that would change
+something is shown, and sent only if you say so."
+  (interactive "sMesso, che cosa? ")
+  (let ((buffer (get-buffer-create "*messo*")))
+    (with-current-buffer buffer (lisp-data-mode))
+    (display-buffer buffer)
+    (named-let go ((plan (messo-plan (messo--options) (and (not (string-empty-p task)) task))))
+      (let ((code (nth 2 (sinopia-effect-perform
+                          plan (lambda (_channel text)
+                                 (with-current-buffer buffer
+                                   (goto-char (point-max))
+                                   (insert text))
+                                 (redisplay))))))
+        (when (eql code 3)
+          (go (messo-plan (plist-put (messo--options)
+                                     (if (y-or-n-p "Messo: lo mando davvero? ") :approve :refuse)
+                                     t)
+                          nil)))))))
+
+(provide 'messo)
+;;; messo.el ends here
