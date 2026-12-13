@@ -290,7 +290,7 @@ TURNS messages are already written in this call."
          (`(err ,reason)
           ;; Only a server that does not keep to the grammar gives this: the model is told.
           (let* ((text (pcase reason (`(not-a-message ,text) text) (_ (format "%S" reason))))
-                 (session (messo--with-turn session text (format "%S" '(not-a-message "one message, as the rules say")))))
+                 (session (messo--with-turn session text (format "%S" '(not-a-message)))))
             (append (messo--line (list 'not-a-message text))
                     (messo--save options session (messo--go options session (1+ turns))))))
          (`(ok ,message)
@@ -322,7 +322,7 @@ TURNS messages are already written in this call."
                                      (messo--save options session (messo--go options session (1+ turns))))))
                           (_ (messo--fail (format "[ERROR] concione does not start: %s" (messo--why result)))))))))
               (_
-               (let ((session (messo--with-turn session text (format "%S" '(not-a-message "no such verb or composition")))))
+               (let ((session (messo--with-turn session text (format "%S" (list 'no-such (car message))))))
                  (messo--save options session (messo--go options session (1+ turns)))))))))))))
 
 (defun messo--resume (options session)
@@ -354,7 +354,7 @@ TURNS messages are already written in this call."
                  (messo--save options session (messo--go options session 1)))))))
           ((and pending (plist-get options :refuse))
            (let ((session (messo--with-turn (funcall clear session) pending
-                                            (format "%S" '(refused "the human did not want it sent")))))
+                                            (format "%S" '(refused)))))
              (append (messo--line (list 'refused (car (read-from-string pending))))
                      (messo--save options session (messo--go options session 0)))))
           (pending (messo--wait options session))

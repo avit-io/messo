@@ -14,12 +14,15 @@
 ;; branch or a commit, first.  What a model cannot send is not in the grammar: a verb that
 ;; concione does not speak to, and a verb with a secret word, since a model has no secrets.
 ;;
-;; A word of a verb may say the shape of its value, in `rx' (:shape, in the protocol of the
-;; verbs of concione): the grammar keeps the value to it, so a model cannot write a value the
-;; verb would refuse.  The forms of `rx' that the grammar knows are translated; a shape with
-;; any other leaves the value free, and the verb refuses it if it must.  A shape is never
-;; evaluated: it comes from a description, and `rx' has forms that would.  The grammar may be
-;; narrower than the shape, never wider: `alpha' is the letters of ASCII.
+;; A word of a verb has a type (`concione-type', in the protocol of the verbs of concione), and
+;; the description of the verb carries the declarations of the types it uses, in :types.  The
+;; grammar keeps each value to its type: a value of a sum is one of its constructors, written
+;; as Lisp inside the string of the message; a nat is digits; a string with a form keeps it,
+;; when the grammar knows the forms of `rx' it is written in, and is free otherwise, and then
+;; the verb refuses it.  A form is never evaluated: it comes from a description, and `rx' has
+;; forms that would.  The grammar may be narrower than a type, never wider: `alpha' is the
+;; letters of ASCII, and a string inside a value of a sum has no quotes or backslashes.  The
+;; types are of an object, and the rules of two objects never meet.
 
 ;;; Code:
 
@@ -27,14 +30,15 @@
 (require 'subr-x)
 
 (defun messo-grammar-word (word)
-  "WORD of the :asks of a verb as (NAME DOC . PROPERTIES), PROPERTIES a plist.
-`secret' alone, as the protocol of the verbs first wrote it, is :secret t."
+  "WORD of the :asks of a verb as (NAME TYPE . PROPERTIES), PROPERTIES a plist.
+A word as the protocol of the verbs first wrote it, (NAME DOC) or (NAME DOC
+secret), is a string."
   (pcase word
-    (`(,name ,doc secret . ,more) `(,name ,doc :secret t ,@more))
-    (`(,name ,doc . ,(and more (pred plistp))) `(,name ,doc ,@more))
-    (`(,name ,doc . ,_) (list name doc))
-    (`(,name) (list name ""))
-    (_ (list word ""))))
+    (`(,name ,(pred stringp) secret . ,_) (list name 'string :secret t))
+    (`(,name ,(pred stringp) . ,_) (list name 'string))
+    (`(,name ,(and type (pred symbolp)) . ,(and more (pred plistp))) `(,name ,type ,@more))
+    (`(,name . ,_) (list name 'string))
+    (_ (list word 'string))))
 
 (defun messo-grammar-word-property (word property)
   "PROPERTY of WORD of the :asks of a verb."
@@ -115,64 +119,117 @@ inside a string of Lisp they are not themselves."
                   (_ (throw 'free nil))))
               items)))))
 
-(defun messo-grammar--shapes (shapes)
-  "SHAPES one after the other, in GBNF, or nil if one is not known."
-  (let ((parts (seq-map #'messo-grammar-shape shapes)))
+(defun messo-grammar--shapes (shapes &optional nested)
+  "SHAPES one after the other, in GBNF, or nil if one is not known.
+NESTED as for `messo-grammar-shape'."
+  (let ((parts (seq-map (lambda (shape) (messo-grammar-shape shape nested)) shapes)))
     (cond ((memq nil parts) nil)
           ((null parts) "\"\"")
           (t (string-join parts " ")))))
 
-(defun messo-grammar--times (shapes suffix)
-  "SHAPES in a group of GBNF, followed by SUFFIX; or nil."
-  (let ((inside (messo-grammar--shapes shapes)))
+(defun messo-grammar--times (shapes suffix &optional nested)
+  "SHAPES in a group of GBNF, followed by SUFFIX; or nil.
+NESTED as for `messo-grammar-shape'."
+  (let ((inside (messo-grammar--shapes shapes nested)))
     (and inside (concat "(" inside ")" suffix))))
 
-(defun messo-grammar-shape (shape)
+(defun messo-grammar-shape (shape &optional nested)
   "SHAPE, a form of `rx', as a part of a rule of GBNF.
-It matches the text of a string.
-What is matched is the value as it is written inside the quotes of Lisp.  The
+It matches the text of a string as it is written inside the quotes of Lisp; if
+NESTED, of a string inside a string, which has no quotes or backslashes.  The
 result is nil if SHAPE has a form the grammar does not know: the value is then
 free.  SHAPE is read, never evaluated."
   (pcase shape
-    ((pred stringp) (if (string-empty-p shape) "\"\"" (messo-grammar--literal (messo-grammar--escaped shape))))
-    ((pred characterp) (messo-grammar-shape (string shape)))
+    ((pred stringp)
+     (cond ((string-empty-p shape) "\"\"")
+           ((not nested) (messo-grammar--literal (messo-grammar--escaped shape)))
+           ((string-match-p "[\"\\[:cntrl:]]" shape) nil)
+           (t (messo-grammar--literal shape))))
+    ((pred characterp) (messo-grammar-shape (string shape) nested))
     ((or 'bos 'eos 'bot 'eot 'string-start 'string-end 'buffer-start 'buffer-end) "\"\"")
-    ((or 'nonl 'not-newline) "char-nonl")
-    ((or 'anychar 'anything) "char")
+    ((or 'nonl 'not-newline) (if nested "char-nested" "char-nonl"))
+    ((or 'anychar 'anything) (if nested "char-nested" "char"))
     ((pred symbolp)
      (let ((class (alist-get shape messo-grammar--classes))) (and class (concat "[" class "]"))))
-    (`(,(or 'seq ': 'sequence 'and 'group 'submatch) . ,shapes) (messo-grammar--shapes shapes))
+    (`(,(or 'seq ': 'sequence 'and 'group 'submatch) . ,shapes) (messo-grammar--shapes shapes nested))
     (`(,(or 'or '|) . ,shapes)
-     (let ((parts (seq-map #'messo-grammar-shape shapes)))
+     (let ((parts (seq-map (lambda (shape) (messo-grammar-shape shape nested)) shapes)))
        (and parts (not (memq nil parts)) (concat "(" (string-join parts " | ") ")"))))
     (`(,(or 'any 'in 'char) . ,items)
      (let ((inside (messo-grammar--class-items items)))
        (and inside (not (string-empty-p inside)) (concat "[" inside "]"))))
-    (`(,(or '\? 'opt 'optional 'zero-or-one '\?? ) . ,shapes) (messo-grammar--times shapes "?"))
-    (`(,(or '* 'zero-or-more '0+ '*?) . ,shapes) (messo-grammar--times shapes "*"))
-    (`(,(or '+ 'one-or-more '1+ '+?) . ,shapes) (messo-grammar--times shapes "+"))
-    (`(= ,(and n (pred natnump)) . ,shapes) (messo-grammar--times shapes (format "{%d}" n)))
-    (`(>= ,(and n (pred natnump)) . ,shapes) (messo-grammar--times shapes (format "{%d,}" n)))
+    (`(,(or '\? 'opt 'optional 'zero-or-one '\??) . ,shapes) (messo-grammar--times shapes "?" nested))
+    (`(,(or '* 'zero-or-more '0+ '*?) . ,shapes) (messo-grammar--times shapes "*" nested))
+    (`(,(or '+ 'one-or-more '1+ '+?) . ,shapes) (messo-grammar--times shapes "+" nested))
+    (`(= ,(and n (pred natnump)) . ,shapes) (messo-grammar--times shapes (format "{%d}" n) nested))
+    (`(>= ,(and n (pred natnump)) . ,shapes) (messo-grammar--times shapes (format "{%d,}" n) nested))
     (`(,(or '** 'repeat) ,(and n (pred natnump)) ,(and m (pred natnump)) . ,shapes)
-     (and (<= n m) (messo-grammar--times shapes (format "{%d,%d}" n m))))
-    (`(repeat ,(and n (pred natnump)) . ,shapes) (messo-grammar--times shapes (format "{%d}" n)))))
+     (and (<= n m) (messo-grammar--times shapes (format "{%d,%d}" n m) nested)))
+    (`(repeat ,(and n (pred natnump)) . ,shapes) (messo-grammar--times shapes (format "{%d}" n) nested))))
 
-(defun messo-grammar--word (word)
+;;;; Types
+
+(defun messo-grammar--rule-name (object type)
+  "The name of the rule of the sum TYPE of OBJECT, as GBNF wants it."
+  (downcase (replace-regexp-in-string "[^A-Za-z0-9]+" "-" (format "sum-%s-%s" object type))))
+
+(defun messo-grammar--fields (constructor)
+  "The fields of CONSTRUCTOR, (TAG FIELD ...), each as (NAME TYPE)."
+  (seq-map (lambda (field) (if (consp field) field (list field 'string))) (cdr constructor)))
+
+(defun messo-grammar--sum-p (declaration)
+  "Whether DECLARATION is of a sum: its constructors are lists."
+  (and (consp declaration) (consp (cdr declaration)) (consp (cadr declaration))))
+
+(defun messo-grammar--value (object types type &optional nested)
+  "The part of a rule of GBNF for a value of TYPE of OBJECT.
+TYPES are the declarations of OBJECT.  Without NESTED it is the text inside
+the quotes of the message; with it, a value of Lisp inside a value of a sum."
+  (let ((declaration (assq type types)))
+    (cond ((eq type 'nat) "[0-9]+")
+          ((messo-grammar--sum-p declaration) (messo-grammar--rule-name object type))
+          (t
+           (let* ((form (and (eq (nth 1 declaration) :string) (nth 2 declaration)))
+                  (inside (or (and form (messo-grammar-shape form nested))
+                              (if nested "char-nested*" "char*"))))
+             (if nested (concat "\"\\\\\\\"\" " inside " \"\\\\\\\"\"") inside))))))
+
+(defun messo-grammar--sum-rule (object types declaration)
+  "The rule of GBNF of the sum DECLARATION of OBJECT, with the declarations TYPES."
+  (concat (messo-grammar--rule-name object (car declaration)) " ::= "
+          (mapconcat (lambda (constructor)
+                       (if (null (cdr constructor))
+                           (messo-grammar--literal (symbol-name (car constructor)))
+                         (concat "\"(" (messo-grammar--escaped (symbol-name (car constructor))) "\""
+                                 (mapconcat (lambda (field)
+                                              (concat " \" \" " (messo-grammar--value object types (cadr field) t)))
+                                            (messo-grammar--fields constructor) "")
+                                 " \")\"")))
+                     (cdr declaration) " | ")))
+
+(defun messo-grammar--object (verb)
+  "The object of VERB, (NAME INTERFACE): what comes before / in NAME."
+  (car (split-string (symbol-name (car verb)) "/")))
+
+(defun messo-grammar--word (word &optional object types)
   "The part of a rule that is the pair of WORD: a space, then (WORD . \"VALUE\").
-WORD is a name, or a word of the :asks of a verb, whose value keeps its shape."
-  (let* ((name (if (consp word) (car word) word))
-         (shape (and (consp word) (messo-grammar-word-property word :shape)))
-         (value (and shape (messo-grammar-shape shape))))
-    (if value
-        (concat (messo-grammar--literal (format " (%s . \"" name)) " " value " " (messo-grammar--literal "\")"))
-      (concat (messo-grammar--literal (format " (%s . " name)) " string \")\""))))
+WORD is a name, a string; or a word of the :asks of a verb of OBJECT, whose
+value is of its type, with the declarations TYPES."
+  (let* ((word (if (consp word) (messo-grammar-word word) (list word 'string)))
+         (type (nth 1 word)))
+    (if (eq type 'string)
+        (concat (messo-grammar--literal (format " (%s . " (car word))) " string \")\"")
+      (concat (messo-grammar--literal (format " (%s . \"" (car word))) " "
+              (messo-grammar--value object types type)
+              " " (messo-grammar--literal "\")")))))
 
-(defun messo-grammar--rule (name head required optional)
+(defun messo-grammar--rule (name head required optional &optional object types)
   "The rule NAME of a message with HEAD, its REQUIRED and its OPTIONAL words.
-HEAD is a literal, already of GBNF."
+HEAD is a literal, already of GBNF.  The words are of OBJECT, whose types are
+the declarations TYPES."
   (string-join (append (list name "::=" head)
-                       (seq-map #'messo-grammar--word required)
-                       (seq-map (lambda (word) (concat "(" (messo-grammar--word word) ")?")) optional)
+                       (seq-map (lambda (word) (messo-grammar--word word object types)) required)
+                       (seq-map (lambda (word) (concat "(" (messo-grammar--word word object types) ")?")) optional)
                        (list "\")\""))
                " "))
 
@@ -184,6 +241,7 @@ HEAD is a literal, already of GBNF."
      "string ::= \"\\\"\" char* \"\\\"\""
      "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | \"\\\\\" [\"\\\\nt]"
      "char-nonl ::= [^\"\\\\\\x7F\\x00-\\x1F] | \"\\\\\" [\"\\\\t]"
+     "char-nested ::= [^\"\\\\\\x7F\\x00-\\x1F]"
      "think ::= \"<think>\" [^<]* \"</think>\" [ \\n]*")
    "\n")
   "The rules every grammar has: the words to the human, `at', a string, a thought.")
@@ -201,8 +259,21 @@ thought between <think> and </think> comes before the message."
              (messo-grammar--rule (format "verb-%d" index)
                                   (concat (messo-grammar--literal (format "(%s" name)) " at?")
                                   (plist-get interface :asks)
-                                  nil))
+                                  nil
+                                  (messo-grammar--object (list name)) (plist-get interface :types)))
            verbs))
+         ;; Each sum of each object, once: the rules of the verbs refer to them by name.
+         (sum-rules
+          (let ((seen nil) (rules nil))
+            (dolist (verb verbs)
+              (let ((object (messo-grammar--object verb))
+                    (types (plist-get (nth 1 verb) :types)))
+                (dolist (declaration types)
+                  (let ((rule (messo-grammar--rule-name object (car declaration))))
+                    (when (and (messo-grammar--sum-p declaration) (not (member rule seen)))
+                      (push rule seen)
+                      (push (messo-grammar--sum-rule object types declaration) rules))))))
+            (reverse rules)))
          (composition-rules
           (seq-map-indexed
            (pcase-lambda (`(,name ,args . ,_) index)
@@ -217,7 +288,7 @@ thought between <think> and </think> comes before the message."
                                                 compositions))))
     (string-join (append (list (if think "root ::= think message" "root ::= message")
                                (concat "message ::= " (string-join alternatives " | ")))
-                         verb-rules composition-rules
+                         verb-rules sum-rules composition-rules
                          (list messo-grammar--common))
                  "\n")))
 

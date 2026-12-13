@@ -27,24 +27,27 @@ $ messo --approve
 
 | che cosa       | come                                                                                      |
 |----------------|-------------------------------------------------------------------------------------------|
-| la grammatica  | ciò che il modello scrive è campionato nella grammatica dei messaggi (GBNF di llama.cpp), fatta da `(catalog)` e `(verbs OGGETTO)`: non può scrivere altro, nemmeno a un verbo che non c'è, né un valore fuori dalla forma che la parola dichiara |
+| la grammatica  | ciò che il modello scrive è campionato nella grammatica dei messaggi (GBNF di llama.cpp), fatta da `(catalog)` e `(verbs OGGETTO)`: non può scrivere altro, nemmeno a un verbo che non c'è, né un valore fuori dal tipo della sua parola |
 | il piano       | messo esegue due comandi, `concione` e la `curl` verso il modello, e legge e scrive un file, la sessione; ogni altro effetto è rifiutato (`messo-leash`) |
 | chi decide     | ogni messaggio va prima a secco: ciò che legge ha risposta lì; ciò che cambierebbe qualcosa aspetta te, con la previsione di Concione. Il `--yes` lo dai tu, con `--approve`: il modello non ce l'ha |
 
-## Le forme dei valori
+## I tipi dei valori
 
-Un verbo può dire la forma del valore di una parola, in `rx` (`:shape`, nel protocollo dei
-verbi di Concione):
+Una parola di un verbo ha un tipo (`concione-type`, nel protocollo dei verbi di Concione), e
+la descrizione del verbo porta le dichiarazioni dei tipi che usa:
 
 ```elisp
-(env "l'ambiente" :shape (or "staging" "prod"))
-(rev "il commit"  :shape (= 40 (any "0-9a-f")))
+:asks ((env environment) (what target) (replicas nat))
+:types ((environment (staging) (prod))
+        (target (branch (name string)) (commit (rev commit)))
+        (commit :string (= 40 (any "0-9a-f"))))
 ```
 
-La grammatica tiene il valore a quella forma: il modello non può scrivere `"production"`. Le
-forme di `rx` che la grammatica conosce (stringhe, `or`, `seq`, `any` e le classi, `opt`, `*`,
-`+`, `=`, `>=`, `**`, `nonl`) sono tradotte; con altre il valore resta libero, e lo rifiuta il
-verbo. Una forma non si valuta mai.
+La grammatica tiene ogni valore al suo tipo: una somma è uno dei suoi costruttori, scritto in
+Lisp dentro la stringa del messaggio, `(what . "(commit \"0123…\")")`; un `nat` sono cifre;
+una stringa con una forma la rispetta, se la forma è scritta con le parti di `rx` che la
+grammatica conosce, e altrimenti è libera e la rifiuta il verbo. Una forma non si valuta mai.
+I tipi sono di un oggetto: quelli di due oggetti non si incontrano.
 
 ## Chiedere invece di indovinare
 
@@ -70,7 +73,7 @@ llama-server -m Qwen3.5-9B-Q4_K_M.gguf -c 16384 --port 8080
 ```
 
 e un Concione che sappia `(verbs OGGETTO)` ([avit-io/concione#3](https://github.com/avit-io/concione/pull/3));
-le forme dei valori vengono da [avit-io/concione#4](https://github.com/avit-io/concione/pull/4),
+i tipi dei valori vengono da [avit-io/concione#5](https://github.com/avit-io/concione/pull/5),
 fatto proprio con un catalogo (`concione.lib.concione`). Poi:
 
 ```sh

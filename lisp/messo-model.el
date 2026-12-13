@@ -30,48 +30,51 @@ A message is one of:
 - (ask \"QUESTION\"), to the human, when the task leaves out something you must know, as which
   environment or which commit: never guess it. The answer comes back as (human \"ANSWER\").
 - (say \"TEXT\"), to the human: it ends your work. Say what you found or did, or why you could not.
-Every value is a string. Where a word says its values, write one of them.
+Every value is a string. A word of type string takes any text; nat takes digits; a sum is one
+of its constructors, written as Lisp inside the string: (env . \"staging\"),
+(what . \"(commit \\\"0123\\\")\"); a type (NAME :string FORM) is a string of that form, in rx.
 
 Concione answers each message with lines of Lisp:
   (step MESSAGE (answered VALUE))   a verb answered
   (done VALUE)                      a composition gave its value
   (failed CODE \"WHY\")               it failed: read why, and send a better message
-  (refused \"WHY\")                   the human did not want it: do something else, or say why not
+  (refused)                         the human did not want it: do something else, or say why not
+  (not-a-message)                   what you wrote is not one message
+  (no-such HEAD)                    there is no verb or composition HEAD
 A message that would change something is shown to the human before it is sent.
 
 Read before you change. Do not send the same message twice unless something has changed."
   "What the model is told first, before the catalog.")
 
-(defun messo-model--shape (shape)
-  "What the model is told of SHAPE, a form of `rx', in a few words."
-  (pcase shape
-    (`(,(or 'or '|) . ,(and choices (guard (seq-every-p #'stringp choices))))
-     (concat ", one of " (mapconcat (lambda (choice) (format "%S" choice)) choices " ")))
-    ('nil "")
-    (_ (format ", of the form %S" shape))))
-
 (defun messo-model--verb-line (verb)
   "The line that tells the model of VERB, (NAME INTERFACE)."
   (pcase-let* ((`(,name ,interface) verb)
                (asks (seq-map #'messo-grammar-word (plist-get interface :asks))))
-    (concat (format "(%s%s)" name (mapconcat (lambda (word) (format " (%s . \"...\")" (car word))) asks ""))
+    (concat (format "(%s%s)" name (mapconcat (lambda (word) (format " (%s . %s)" (car word) (nth 1 word))) asks ""))
             (format "  ; %s" (if (eq (plist-get interface :autonomy) 'read) "reads" "writes"))
-            (mapconcat (lambda (word)
-                         (format ". %s: %s%s" (car word) (or (nth 1 word) "")
-                                 (messo-model--shape (plist-get (cddr word) :shape))))
-                       asks "")
-            (if (plist-get interface :gives) (format ". Gives: %s" (plist-get interface :gives)) "")
-            (if (plist-get interface :keeps) (format ". Keeps: %s" (plist-get interface :keeps)) ""))))
+            (let ((gives (plist-get interface :gives)))
+              (if (and gives (symbolp gives)) (format ", gives %s" gives) "")))))
+
+(defun messo-model--types (verbs)
+  "The declarations of the types of VERBS, one a line, each once by object."
+  (let ((seen nil) (lines nil))
+    (dolist (verb verbs)
+      (let ((object (messo-grammar--object verb)))
+        (dolist (declaration (plist-get (nth 1 verb) :types))
+          (unless (member (cons object (car declaration)) seen)
+            (push (cons object (car declaration)) seen)
+            (push (format "%s: %S" object declaration) lines)))))
+    (reverse lines)))
 
 (defun messo-model--composition-line (composition)
-  "The line that tells the model of COMPOSITION, (NAME ARGS DOC)."
-  (pcase-let* ((`(,name ,args ,doc) composition)
+  "The line that tells the model of COMPOSITION, (NAME ARGS DOC).
+Its words are strings; its documentation is for who reads its code."
+  (pcase-let* ((`(,name ,args . ,_) composition)
                (`(,required ,optional) (messo-grammar-args args)))
     (concat (format "(%s%s%s)" name
-                    (mapconcat (lambda (word) (format " (%s . \"...\")" word)) required "")
-                    (mapconcat (lambda (word) (format " [(%s . \"...\")]" word)) optional ""))
-            "  ; a composition, which may write"
-            (if (and (stringp doc) (not (string-empty-p doc))) (concat ". " doc) ""))))
+                    (mapconcat (lambda (word) (format " (%s . string)" word)) required "")
+                    (mapconcat (lambda (word) (format " [(%s . string)]" word)) optional ""))
+            "  ; a composition, which may write")))
 
 (defun messo-model-catalog (verbs compositions)
   "What the model is told of VERBS and COMPOSITIONS, those it can send."
@@ -81,6 +84,9 @@ Read before you change. Do not send the same message twice unless something has 
     (concat "The verbs:\n"
             (if verbs (mapconcat (lambda (verb) (concat (messo-model--verb-line verb) "\n")) verbs "")
               "(none)\n")
+            (let ((types (messo-model--types verbs)))
+              (if types (concat "\nThe types, of each object:\n" (mapconcat (lambda (line) (concat line "\n")) types ""))
+                ""))
             "\nThe compositions:\n"
             (if compositions
                 (mapconcat (lambda (composition) (concat (messo-model--composition-line composition) "\n"))
