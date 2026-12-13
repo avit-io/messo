@@ -27,8 +27,10 @@ A message is one of:
 - a verb of an object, (OBJECT/VERB (WORD . \"VALUE\")...), with the words it asks, in order;
   it may be asked at a branch or a commit first: (OBJECT/VERB (at . \"main\") (WORD . \"VALUE\")...)
 - a composition, which sends several messages itself, with its words;
+- (ask \"QUESTION\"), to the human, when the task leaves out something you must know, as which
+  environment or which commit: never guess it. The answer comes back as (human \"ANSWER\").
 - (say \"TEXT\"), to the human: it ends your work. Say what you found or did, or why you could not.
-Every value is a string.
+Every value is a string. Where a word says its values, write one of them.
 
 Concione answers each message with lines of Lisp:
   (step MESSAGE (answered VALUE))   a verb answered
@@ -40,13 +42,24 @@ A message that would change something is shown to the human before it is sent.
 Read before you change. Do not send the same message twice unless something has changed."
   "What the model is told first, before the catalog.")
 
+(defun messo-model--shape (shape)
+  "What the model is told of SHAPE, a form of `rx', in a few words."
+  (pcase shape
+    (`(,(or 'or '|) . ,(and choices (guard (seq-every-p #'stringp choices))))
+     (concat ", one of " (mapconcat (lambda (choice) (format "%S" choice)) choices " ")))
+    ('nil "")
+    (_ (format ", of the form %S" shape))))
+
 (defun messo-model--verb-line (verb)
   "The line that tells the model of VERB, (NAME INTERFACE)."
   (pcase-let* ((`(,name ,interface) verb)
-               (asks (plist-get interface :asks)))
+               (asks (seq-map #'messo-grammar-word (plist-get interface :asks))))
     (concat (format "(%s%s)" name (mapconcat (lambda (word) (format " (%s . \"...\")" (car word))) asks ""))
             (format "  ; %s" (if (eq (plist-get interface :autonomy) 'read) "reads" "writes"))
-            (mapconcat (lambda (word) (format ". %s: %s" (car word) (or (nth 1 word) ""))) asks "")
+            (mapconcat (lambda (word)
+                         (format ". %s: %s%s" (car word) (or (nth 1 word) "")
+                                 (messo-model--shape (plist-get (cddr word) :shape))))
+                       asks "")
             (if (plist-get interface :gives) (format ". Gives: %s" (plist-get interface :gives)) "")
             (if (plist-get interface :keeps) (format ". Keeps: %s" (plist-get interface :keeps)) ""))))
 

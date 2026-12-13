@@ -27,9 +27,38 @@ $ messo --approve
 
 | che cosa       | come                                                                                      |
 |----------------|-------------------------------------------------------------------------------------------|
-| la grammatica  | ciò che il modello scrive è campionato nella grammatica dei messaggi (GBNF di llama.cpp), fatta da `(catalog)` e `(verbs OGGETTO)`: non può scrivere altro, nemmeno a un verbo che non c'è |
+| la grammatica  | ciò che il modello scrive è campionato nella grammatica dei messaggi (GBNF di llama.cpp), fatta da `(catalog)` e `(verbs OGGETTO)`: non può scrivere altro, nemmeno a un verbo che non c'è, né un valore fuori dalla forma che la parola dichiara |
 | il piano       | messo esegue due comandi, `concione` e la `curl` verso il modello, e legge e scrive un file, la sessione; ogni altro effetto è rifiutato (`messo-leash`) |
 | chi decide     | ogni messaggio va prima a secco: ciò che legge ha risposta lì; ciò che cambierebbe qualcosa aspetta te, con la previsione di Concione. Il `--yes` lo dai tu, con `--approve`: il modello non ce l'ha |
+
+## Le forme dei valori
+
+Un verbo può dire la forma del valore di una parola, in `rx` (`:shape`, nel protocollo dei
+verbi di Concione):
+
+```elisp
+(env "l'ambiente" :shape (or "staging" "prod"))
+(rev "il commit"  :shape (= 40 (any "0-9a-f")))
+```
+
+La grammatica tiene il valore a quella forma: il modello non può scrivere `"production"`. Le
+forme di `rx` che la grammatica conosce (stringhe, `or`, `seq`, `any` e le classi, `opt`, `*`,
+`+`, `=`, `>=`, `**`, `nonl`) sono tradotte; con altre il valore resta libero, e lo rifiuta il
+verbo. Una forma non si valuta mai.
+
+## Chiedere invece di indovinare
+
+Se il compito tace qualcosa che serve, come l'ambiente, il modello scrive `(ask "…")`: messo
+si ferma con 5, e la risposta gli torna come `(human "…")`.
+
+```
+$ messo "riavvia shop"
+(ask "In quale ambiente, staging o prod?")
+(waiting "messo --answer TEXT answers it")
+$ messo --answer staging
+(human "staging")
+…
+```
 
 ## Provarlo
 
@@ -40,13 +69,15 @@ GGUF. Su un notebook va bene Qwen3.5 9B in Q4_K_M, circa 6 GB:
 llama-server -m Qwen3.5-9B-Q4_K_M.gguf -c 16384 --port 8080
 ```
 
-e un Concione che sappia `(verbs OGGETTO)` ([avit-io/concione#3](https://github.com/avit-io/concione/pull/3)),
+e un Concione che sappia `(verbs OGGETTO)` ([avit-io/concione#3](https://github.com/avit-io/concione/pull/3));
+le forme dei valori vengono da [avit-io/concione#4](https://github.com/avit-io/concione/pull/4),
 fatto proprio con un catalogo (`concione.lib.concione`). Poi:
 
 ```sh
 messo "il compito"            # comincia; la sessione è messo.eld
 messo --approve               # manda il messaggio che aspetta
 messo --refuse                # non lo manda, e il modello lo sa
+messo --answer staging        # risponde alla domanda che aspetta
 messo                         # va avanti con la sessione
 messo --think "il compito"    # il modello pensa prima di ogni messaggio: meglio, e più lento
 ```
@@ -56,7 +87,7 @@ Le opzioni: `--server` (dov'è llama-server, `http://127.0.0.1:8080`), `--concio
 chiamata, 12).
 
 I codici d'uscita: 0 il modello ha detto le sue ultime parole, 1 qualcosa non va, 2 la chiamata è
-sbagliata, 3 un messaggio aspetta te, 4 i messaggi sono finiti.
+sbagliata, 3 un messaggio aspetta te, 4 i messaggi sono finiti, 5 una domanda aspetta te.
 
 Con Nix, `concione` è quello che gli si dà:
 
@@ -68,7 +99,7 @@ messo.lib.messo pkgs { concione = il-tuo-concione; }
 
 La cartella `lisp/` nel `load-path`, con quella di Sinopia, oppure il pacchetto `emacs` del flake.
 `M-x messo` chiede il compito e scrive in `*messo*`; un messaggio che cambierebbe qualcosa lo
-chiede con `y-or-n-p`. Le variabili sono nel gruppo `messo` (`M-x customize-group`).
+chiede con `y-or-n-p`, una domanda del modello con `read-string`. Le variabili sono nel gruppo `messo` (`M-x customize-group`).
 Per ora è sincrono: Emacs aspetta il modello.
 
 ## Com'è fatto
