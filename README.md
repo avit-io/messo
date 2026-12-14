@@ -72,9 +72,7 @@ GGUF. Su un notebook va bene Qwen3.5 9B in Q4_K_M, circa 6 GB:
 llama-server -m Qwen3.5-9B-Q4_K_M.gguf -c 16384 --port 8080
 ```
 
-e un Concione che sappia `(verbs OGGETTO)` ([avit-io/concione#3](https://github.com/avit-io/concione/pull/3));
-i tipi dei valori vengono da [avit-io/concione#5](https://github.com/avit-io/concione/pull/5),
-fatto proprio con un catalogo (`concione.lib.concione`). Poi:
+e un Concione dell'interfaccia 1.0, fatto proprio con un catalogo (`concione.lib.concione`). Poi:
 
 ```sh
 messo "il compito"            # comincia; la sessione è messo.eld
@@ -113,6 +111,10 @@ Per ora è sincrono: Emacs aspetta il modello.
 | il prompt, la richiesta, la risposta | `lisp/messo-model.el` |
 | i giri, il guinzaglio, la sessione, `M-x messo` | `lisp/messo.el` |
 | lo script                      | `bin/messo.el`           |
+
+Di Concione messo legge solo l'uscita standard, i valori: un passo è `(step MESSAGGIO (at COMMIT)
+(answered VALORE))`. Il racconto, l'errore standard, va a chi guarda, e a secco il codice 3
+(`(unpredictable)`) non è un fallimento: è un messaggio che cambierebbe qualcosa, e aspetta te.
 
 Il prompt comincia con ciò che non cambia, le regole e il catalogo, e poi il compito:
 llama-server tiene ciò che ha letto, e ogni giro legge solo le righe nuove. Il modello vede le
