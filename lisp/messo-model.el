@@ -35,7 +35,7 @@ of its constructors, written as Lisp inside the string: (env . \"staging\"),
 (what . \"(commit \\\"0123\\\")\"); a type (NAME :string FORM) is a string of that form, in rx.
 
 Concione answers each message with lines of Lisp:
-  (step MESSAGE (answered VALUE))   a verb answered
+  (step MESSAGE (at COMMIT) (answered VALUE))   a verb answered, at that commit
   (done VALUE)                      a composition gave its value
   (failed CODE \"WHY\")               it failed: read why, and send a better message
   (refused)                         the human did not want it: do something else, or say why not

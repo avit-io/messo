@@ -89,8 +89,8 @@
 ;;;; The leash
 
 (defun messo--argv (command)
-  "The arguments of COMMAND: a list of them, or (input SECRET ARGV)."
-  (pcase command (`(input ,_ ,argv) argv) (_ command)))
+  "The arguments of COMMAND: a list, (input SECRET ARGV) or (told STREAMS COMMAND)."
+  (pcase command (`(input ,_ ,argv) argv) (`(told ,_ ,inner) (messo--argv inner)) (_ command)))
 
 (defun messo-leash (plan allowed)
   "PLAN, where each effect that ALLOWED refuses is not done.
@@ -136,10 +136,10 @@ that the readings go on with are held in the same way."
 
 (defun messo--concione (options how args k)
   "The plan that asks concione of OPTIONS with ARGS, then K of its result.
-HOW is `ask' for what only reads, `live' for what changes, which is shown as it
-comes."
+HOW is `ask' for what only reads, `run' for what changes: either way the story
+of concione is shown as it comes, and its output, the values, is K's."
   (let ((argv (cons (plist-get options :concione) args)))
-    (list (if (eq how 'live) (sinopia-effect-live argv k) (sinopia-effect-ask argv k)))))
+    (list (if (eq how 'run) (sinopia-effect-run argv k) (sinopia-effect-ask argv k)))))
 
 (defun messo--read-lines (text)
   "The values of TEXT, one a line, as concione prints them.
@@ -189,9 +189,8 @@ Then K of the verbs and the compositions."
 
 (defun messo--answer (text)
   "What the model is given of TEXT, what concione printed: its lines of Lisp.
-What a verb prints as it runs is not for the model; a prediction is."
-  (let ((answer (string-join (seq-filter (lambda (line) (or (string-prefix-p "(" line)
-                                                            (string-prefix-p "would " line)))
+What a verb prints as it runs is not for the model."
+  (let ((answer (string-join (seq-filter (lambda (line) (string-prefix-p "(" line))
                                          (split-string text "\n" t))
                              "\n")))
     (cond ((string-empty-p answer) "(nothing)")
@@ -209,7 +208,9 @@ What a verb prints as it runs is not for the model; a prediction is."
     (_ (format "%S" (list 'failed 1 (messo--why result))))))
 
 (defun messo--changes-p (text)
-  "Whether TEXT, what concione printed dry, says that something would change."
+  "Whether TEXT, what concione printed dry, says that something would change.
+Dry, concione says (predicted VALUE) for a verb that writes, and leaves with 3
+at (unpredictable), where it cannot see further."
   (seq-some (lambda (line) (and (string-prefix-p "(step " line)
                                 (or (string-search "(predicted " line)
                                     (string-search "(unpredictable)" line))))
@@ -309,7 +310,9 @@ TURNS messages are already written in this call."
                       options 'ask (list "--dry-run" text)
                       (lambda (result)
                         (pcase result
-                          ((and `(ok ,out) (guard (messo--changes-p out)))
+                          ;; 3: dry, it would change something and cannot see further.
+                          ((or (and `(ok ,out) (guard (messo--changes-p out)))
+                               `(err (exit 3 ,out ,_)))
                            (messo--wait options (plist-put (plist-put (copy-sequence session) :pending text)
                                                           :prediction out)))
                           (`(ok ,out)
@@ -345,13 +348,14 @@ TURNS messages are already written in this call."
            (append
             (messo--line (list 'sent (car (read-from-string pending))))
             (messo--concione
-             options 'live (list "--yes" pending)
+             options 'run (list "--yes" pending)
              (lambda (result)
                (let ((session (messo--with-turn (funcall clear session) pending
                                                 (pcase result
                                                   (`(ok ,out) (messo--answer out))
                                                   (_ (messo--failed result))))))
-                 (messo--save options session (messo--go options session 1)))))))
+                 (cons (sinopia-effect-out (pcase result (`(ok ,out) out) (_ "")))
+                       (messo--save options session (messo--go options session 1))))))))
           ((and pending (plist-get options :refuse))
            (let ((session (messo--with-turn (funcall clear session) pending
                                             (format "%S" '(refused)))))

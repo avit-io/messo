@@ -47,11 +47,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1797117818,
-        "narHash": "sha256-BL4Ru7Qh4ahqwoAZITquuy+8Q2JDRu/H2RU0JwjiR8c=",
+        "lastModified": 1797238263,
+        "narHash": "sha256-uU/oNZ024P4R0tA4hLeAldyUbq9jPFblWYwKD9LiT+s=",
         "owner": "avit-io",
         "repo": "sinopia",
-        "rev": "22a993f74df640811ef492f782a666bb8445844d",
+        "rev": "fe57f3d87f189d484dfd7b38cd0cd083ee0b76c2",
         "type": "github"
       },
       "original": {

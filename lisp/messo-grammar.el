@@ -31,11 +31,8 @@
 
 (defun messo-grammar-word (word)
   "WORD of the :asks of a verb as (NAME TYPE . PROPERTIES), PROPERTIES a plist.
-A word as the protocol of the verbs first wrote it, (NAME DOC) or (NAME DOC
-secret), is a string."
+Interface 1.0 writes it so, (NAME TYPE :doc TEXT), with :secret t if it is."
   (pcase word
-    (`(,name ,(pred stringp) secret . ,_) (list name 'string :secret t))
-    (`(,name ,(pred stringp) . ,_) (list name 'string))
     (`(,name ,(and type (pred symbolp)) . ,(and more (pred plistp))) `(,name ,type ,@more))
     (`(,name . ,_) (list name 'string))
     (_ (list word 'string))))
@@ -46,11 +43,14 @@ secret), is a string."
 
 (defun messo-grammar-usable-p (verb)
   "Whether a model can send VERB, (NAME INTERFACE).
-It is one that concione speaks to, and it has no secret word."
+It is one that concione speaks to, its words are (NAME TYPE . PLIST), and it
+has no secret word.  A word of another form may hide a secret: not usable."
   (pcase verb
     (`(,(pred symbolp) ,(and interface (pred plistp)))
      (and (memq (plist-get interface :autonomy) '(read write))
           (proper-list-p (plist-get interface :asks))
+          (seq-every-p (lambda (word) (pcase word (`(,(pred symbolp) ,(pred symbolp) . ,(pred plistp)) t)))
+                       (plist-get interface :asks))
           (not (seq-find (lambda (word) (messo-grammar-word-property word :secret))
                          (plist-get interface :asks)))))))
 
