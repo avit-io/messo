@@ -66,6 +66,8 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
             (sinopia-err '(exit 7 "" "connection refused\n"))))
          (`("concione" . ,args) (messo-test--concione args))
          (_ (sinopia-err (list 'no-answer command)))))
+     ;; No person is there: a question reads as no one answering.
+     (lambda (files) (cons (sinopia-err 'no-person) files))
      #'ignore)))
 
 (defconst messo-test--options
