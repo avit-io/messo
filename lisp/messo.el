@@ -10,7 +10,8 @@
 ;; write messages to concione.  It is held to that three times.
 ;;
 ;; - The grammar: what it writes is sampled in the grammar of the messages (`messo-grammar'),
-;;   made from what concione says there is, (catalog) and (verbs OBJECT).  It cannot write
+;;   made from what concione says there is, (catalog) and (verbs OBJECT :at BRANCH), at the branch
+;;   that the human says for each object, with --at.  An object without one is not asked.  It cannot write
 ;;   anything else, not even a message to a verb that is not there.
 ;; - The leash: the plan of messo runs two commands, concione and the curl that asks the
 ;;   model, and reads and writes one file, the session (`messo-leash').  Any other effect is
@@ -65,6 +66,11 @@
 (defcustom messo-turns 12
   "How many messages the model may write in a call."
   :type 'natnum)
+
+(defcustom messo-at nil
+  "The branch at which each object is asked: an alist from its name to a branch.
+The verbs of an object that is not here are not asked, nor given to the model."
+  :type '(alist :key-type string :value-type string))
 
 (defcustom messo-think nil
   "Whether the model thinks before each message: better, and slower."
@@ -149,9 +155,37 @@ Lines that do not read are left out."
                 (`(ok (,value . ,_)) value)))
             (split-string text "\n" t)))
 
+(defun messo--verbs (options objects k)
+  "The plan that asks concione of OPTIONS the verbs of OBJECTS, then K of them.
+An object is asked at its branch in :at of OPTIONS, and each of its verbs keeps
+it as :at.  One that has none is not asked, and that is said."
+  (named-let each ((objects objects) (verbs nil))
+    (let* ((object (car objects))
+           (branch (cdr (assoc (symbol-name object) (plist-get options :at)))))
+      (cond
+       ((null objects) (funcall k verbs))
+       ((null branch)
+        (cons (sinopia-effect-say (format "messo: no --at for %s: its verbs are not asked\n" object))
+              (each (cdr objects) verbs)))
+       (t
+        (messo--concione
+         options 'ask (list (format "(verbs %s :at %S)" object branch))
+         (lambda (result)
+           (pcase result
+             (`(ok ,text)
+              (each (cdr objects)
+                    (append verbs
+                            (seq-keep (lambda (value)
+                                        (pcase value
+                                          (`(verb ,name ,(and interface (pred plistp)))
+                                           (list name (plist-put interface :at branch)))))
+                                      (messo--read-lines text)))))
+             (_ (messo--fail (format "[ERROR] concione does not say the verbs of %s: %s"
+                                     object (messo--why result))))))))))))
+
 (defun messo--catalog (options k)
   "The plan that asks concione of OPTIONS what there is.
-Then K of the verbs and the compositions."
+Then K of the verbs and the compositions: see `messo--verbs'."
   (messo--concione
    options 'ask '("(catalog)")
    (lambda (result)
@@ -160,21 +194,12 @@ Then K of the verbs and the compositions."
         (let* ((values (messo--read-lines text))
                (objects (seq-keep (lambda (value) (pcase value (`(object ,name ,_) name))) values))
                (compositions (seq-keep (lambda (value) (pcase value (`(composition . ,composition) composition)))
-                                       values)))
-          (named-let each ((objects objects) (verbs nil))
-            (if (null objects)
-                (funcall k (reverse verbs) compositions)
-              (messo--concione
-               options 'ask (list (format "(verbs %s)" (car objects)))
-               (lambda (result)
-                 (pcase result
-                   (`(ok ,text)
-                    (each (cdr objects)
-                          (append (reverse (seq-keep (lambda (value) (pcase value (`(verb . ,verb) verb)))
-                                                     (messo--read-lines text)))
-                                  verbs)))
-                   (_ (messo--fail (format "[ERROR] concione does not say the verbs of %s: %s"
-                                           (car objects) (messo--why result)))))))))))
+                                       values))
+               (unknown (seq-find (lambda (object) (not (memq (intern object) objects)))
+                                  (seq-map #'car (plist-get options :at)))))
+          (if unknown
+              (messo--fail (format "messo: --at %s: not in the catalog" unknown) 2)
+            (messo--verbs options objects (lambda (verbs) (funcall k verbs compositions))))))
        (_ (messo--fail (format "[ERROR] concione does not say what there is: %s" (messo--why result))))))))
 
 (defun messo--why (result)
@@ -221,13 +246,14 @@ at (unpredictable), where it cannot see further."
   (pcase message
     (`(say ,(pred stringp)) 'say)
     (`(ask ,(pred stringp)) 'ask)
-    (`(,(and head (pred symbolp)) . ,pairs)
-     (and (proper-list-p pairs)
-          (seq-every-p (lambda (pair) (and (consp pair) (symbolp (car pair)) (stringp (cdr pair)))) pairs)
-          (or (seq-find (lambda (verb) (and (eq (car verb) head) (messo-grammar-usable-p verb)))
-                        (plist-get session :verbs))
+    (`(,(and head (pred symbolp)) . ,(and words (pred proper-list-p)))
+     (let ((verb (seq-find (lambda (verb) (and (eq (car verb) head) (messo-grammar-usable-p verb)))
+                           (plist-get session :verbs))))
+       (and (seq-every-p (pcase-lambda (`(,word ,value)) (and (keywordp word) (stringp value)))
+                         (seq-split words 2))
+            (if verb (equal (plist-get words :at) (plist-get (nth 1 verb) :at))
               (assq head (plist-get session :compositions)))
-          'send))))
+            'send)))))
 
 (defun messo--with-turn (session text answer)
   "SESSION, with the turn of TEXT and ANSWER at the end."
@@ -378,7 +404,7 @@ TURNS messages are already written in this call."
 (defun messo-plan (options task)
   "The plan of messo with OPTIONS: TASK, or without it the session that goes on.
 OPTIONS is a plist: :server, :concione, :session, :turns, :think, :approve and
-:refuse, as the options of the script say."
+:refuse, as the options of the script say, and :at, as `messo-at'."
   (messo-leash
    (if task
        (messo--catalog options
@@ -400,6 +426,7 @@ OPTIONS is a plist: :server, :concione, :session, :turns, :think, :approve and
   '((server value "where llama-server is")
     (concione value "the command of concione")
     (session value "the file of the session")
+    (at values "OBJECT=BRANCH, the branch at which an object is asked; once for each object")
     (turns value "how many messages the model may write")
     (think flag "the model thinks before each message")
     (approve flag "send the message that waits")
@@ -408,7 +435,8 @@ OPTIONS is a plist: :server, :concione, :session, :turns, :think, :approve and
   "The options of messo.")
 
 (defconst messo-usage
-  (concat "usage: messo [--server URL] [--concione CMD] [--session FILE] [--turns N] [--think] TASK\n"
+  (concat "usage: messo [--server URL] [--concione CMD] [--session FILE] [--turns N] [--think]\n"
+          "             [--at OBJECT=BRANCH]... TASK\n"
           "       messo [OPTIONS] [--approve | --refuse | --answer TEXT]     goes on with the session")
   "What is said to a call that is wrong.")
 
@@ -417,6 +445,7 @@ OPTIONS is a plist: :server, :concione, :session, :turns, :think, :approve and
   (pcase (sinopia-try (lambda () (sinopia-flags-parse messo-options (sinopia-script-input-argv input))))
     (`(ok (,flags ,arguments))
      (let ((turns (string-to-number (or (alist-get 'turns flags) (number-to-string messo-turns))))
+           (ats (seq-keep (lambda (flag) (and (eq (car flag) 'at) (cdr flag))) flags))
            (options (list :server (or (alist-get 'server flags) messo-server)
                           :concione (or (alist-get 'concione flags) messo-concione)
                           :session (or (alist-get 'session flags) "messo.eld")
@@ -425,6 +454,9 @@ OPTIONS is a plist: :server, :concione, :session, :turns, :think, :approve and
                           :refuse (alist-get 'refuse flags)
                           :answer (alist-get 'answer flags))))
        (cond ((< turns 1) (messo--fail messo-usage 2))
+             ;; The branches are of the task: the session that goes on has its own.
+             ((and ats (null arguments)) (messo--fail messo-usage 2))
+             ((not (seq-every-p (lambda (at) (string-match-p "\\`[^=]+=.+\\'" at)) ats)) (messo--fail messo-usage 2))
              ((< 1 (seq-count #'identity (list (plist-get options :approve) (plist-get options :refuse)
                                                 (plist-get options :answer))))
               (messo--fail messo-usage 2))
@@ -432,7 +464,13 @@ OPTIONS is a plist: :server, :concione, :session, :turns, :think, :approve and
                                  (plist-get options :answer)))
               (messo--fail messo-usage 2))
              ((cdr arguments) (messo--fail messo-usage 2))
-             (t (messo-plan (plist-put options :turns turns) (car arguments))))))
+             (t (messo-plan (append (list :turns turns
+                                          :at (seq-map (lambda (at)
+                                                         (let ((cut (string-search "=" at)))
+                                                           (cons (substring at 0 cut) (substring at (1+ cut)))))
+                                                       ats))
+                                    options)
+                            (car arguments))))))
     (_ (messo--fail messo-usage 2))))
 
 ;;;; In Emacs
@@ -440,7 +478,7 @@ OPTIONS is a plist: :server, :concione, :session, :turns, :think, :approve and
 (defun messo--options ()
   "The options of M-x messo, from the variables of the group `messo'."
   (list :server messo-server :concione messo-concione :session (expand-file-name messo-session-file)
-        :turns messo-turns :think messo-think))
+        :turns messo-turns :think messo-think :at messo-at))
 
 ;;;###autoload
 (defun messo (task)
