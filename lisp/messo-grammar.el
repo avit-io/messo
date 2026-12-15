@@ -4,14 +4,15 @@
 
 ;;; Commentary:
 ;; A model that speaks to concione writes one message a turn, and only one that concione
-;; answers: (OBJECT/VERB (WORD . "VALUE")...) with the words the verb asks, a composition with
+;; answers: (OBJECT/VERB :at "BRANCH" :WORD "VALUE"...) with the words it asks, a composition with
 ;; its words, or (say "TEXT") to the human.  The grammar says just those, in GBNF, the grammars
 ;; of llama.cpp: the sampler gives no other token, so what the model writes is a message,
 ;; whatever it would have liked to write.
 ;;
 ;; A verb is (NAME INTERFACE), as (verbs OBJECT) says it; a composition is (NAME ARGS DOC), as
-;; (catalog) says it.  The words come in the order they are asked.  A verb may be asked `at' a
-;; branch or a commit, first.  What a model cannot send is not in the grammar: a verb that
+;; (catalog) says it.  The words come in the order they are asked.  A verb is asked at the
+;; branch that the human said for its object, which is in its INTERFACE as :at: the grammar has
+;; that branch, and no other.  What a model cannot send is not in the grammar: a verb that
 ;; concione does not speak to, and a verb with a secret word, since a model has no secrets.
 ;;
 ;; A word of a verb has a type (`concione-type', in the protocol of the verbs of concione), and
@@ -43,11 +44,13 @@ Interface 1.0 writes it so, (NAME TYPE :doc TEXT), with :secret t if it is."
 
 (defun messo-grammar-usable-p (verb)
   "Whether a model can send VERB, (NAME INTERFACE).
-It is one that concione speaks to, its words are (NAME TYPE . PLIST), and it
-has no secret word.  A word of another form may hide a secret: not usable."
+It is one that concione speaks to, at a branch that the human said; its words
+are (NAME TYPE . PLIST), and none is secret.  A word of another form may
+hide a secret: not usable."
   (pcase verb
     (`(,(pred symbolp) ,(and interface (pred plistp)))
      (and (memq (plist-get interface :autonomy) '(read write))
+          (stringp (plist-get interface :at))
           (proper-list-p (plist-get interface :asks))
           (seq-every-p (lambda (word) (pcase word (`(,(pred symbolp) ,(pred symbolp) . ,(pred plistp)) t)))
                        (plist-get interface :asks))
@@ -212,16 +215,16 @@ the quotes of the message; with it, a value of Lisp inside a value of a sum."
   (car (split-string (symbol-name (car verb)) "/")))
 
 (defun messo-grammar--word (word &optional object types)
-  "The part of a rule that is the pair of WORD: a space, then (WORD . \"VALUE\").
+  "The part of a rule that is WORD and its value: a space, then :WORD \"VALUE\".
 WORD is a name, a string; or a word of the :asks of a verb of OBJECT, whose
 value is of its type, with the declarations TYPES."
   (let* ((word (if (consp word) (messo-grammar-word word) (list word 'string)))
          (type (nth 1 word)))
     (if (eq type 'string)
-        (concat (messo-grammar--literal (format " (%s . " (car word))) " string \")\"")
-      (concat (messo-grammar--literal (format " (%s . \"" (car word))) " "
+        (concat (messo-grammar--literal (format " :%s " (car word))) " string")
+      (concat (messo-grammar--literal (format " :%s \"" (car word))) " "
               (messo-grammar--value object types type)
-              " " (messo-grammar--literal "\")")))))
+              " " (messo-grammar--literal "\"")))))
 
 (defun messo-grammar--rule (name head required optional &optional object types)
   "The rule NAME of a message with HEAD, its REQUIRED and its OPTIONAL words.
@@ -237,14 +240,13 @@ the declarations TYPES."
   (string-join
    '("say ::= \"(say \" string \")\""
      "ask ::= \"(ask \" string \")\""
-     "at ::= \" (at . \" string \")\""
      "string ::= \"\\\"\" char* \"\\\"\""
      "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | \"\\\\\" [\"\\\\nt]"
      "char-nonl ::= [^\"\\\\\\x7F\\x00-\\x1F] | \"\\\\\" [\"\\\\t]"
      "char-nested ::= [^\"\\\\\\x7F\\x00-\\x1F]"
      "think ::= \"<think>\" [^<]* \"</think>\" [ \\n]*")
    "\n")
-  "The rules every grammar has: the words to the human, `at', a string, a thought.")
+  "The rules every grammar has: the words to the human, a string, a thought.")
 
 (defun messo-grammar (verbs compositions &optional think)
   "The grammar of the messages to VERBS and COMPOSITIONS, in GBNF.
@@ -257,7 +259,7 @@ thought between <think> and </think> comes before the message."
           (seq-map-indexed
            (pcase-lambda (`(,name ,interface) index)
              (messo-grammar--rule (format "verb-%d" index)
-                                  (concat (messo-grammar--literal (format "(%s" name)) " at?")
+                                  (messo-grammar--literal (format "(%s :at %S" name (plist-get interface :at)))
                                   (plist-get interface :asks)
                                   nil
                                   (messo-grammar--object (list name)) (plist-get interface :types)))

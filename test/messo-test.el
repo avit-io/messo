@@ -7,6 +7,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'ert)
 (require 'messo)
 
@@ -20,6 +21,13 @@
    "(verb shop/version (:name \"version\" :interface \"1.0\" :autonomy read :asks ((env string)) :gives string))\n")
   "What concione says of the verbs of shop.")
 
+(defun messo-test--verbs ()
+  "The verbs of shop, asked at main, as messo keeps them."
+  (seq-keep (lambda (line)
+              (pcase line (`(verb ,name ,(and interface (guard (plistp interface))))
+                           (list name (plist-put interface :at "main")))))
+            (messo--read-lines messo-test--verbs-text)))
+
 (defun messo-test--concione (args)
   "What the fake concione answers to ARGS."
   (pcase args
@@ -28,18 +36,18 @@
                          "(composition ship (service env) \"Ship the last commit of the branch of ENV.\")\n"
                          "(composition greet (name &optional greeting) \"Greet.\")\n"
                          "(composition all (&rest xs) \"All.\")\n")))
-    ('("(verbs shop)") (sinopia-ok messo-test--verbs-text))
-    ('("--dry-run" "(shop/version (env . \"staging\"))")
-     (sinopia-ok "(step (shop/version (env . \"staging\")) (at \"0000000000000000000000000000000000000000\") (answered \"1.0\"))\n"))
-    ('("--dry-run" "(shop/version (env . \"moon\"))")
+    ('("(verbs shop :at \"main\")") (sinopia-ok messo-test--verbs-text))
+    ('("--dry-run" "(shop/version :at \"main\" :env \"staging\")")
+     (sinopia-ok "(step (shop/version :env \"staging\") (at \"0000000000000000000000000000000000000000\") (answered \"1.0\"))\n"))
+    ('("--dry-run" "(shop/version :at \"main\" :env \"moon\")")
      (sinopia-err '(exit 1 "" "no moon\n")))
-    ('("--dry-run" "(shop/build (version . \"1.0\"))")
-     (sinopia-ok "(step (shop/build (version . \"1.0\")) (at \"0000000000000000000000000000000000000000\") (predicted \"shop:1.0\"))\n"))
-    ('("--dry-run" "(shop/build (version . \"2.0\"))")
+    ('("--dry-run" "(shop/build :at \"main\" :version \"1.0\")")
+     (sinopia-ok "(step (shop/build :version \"1.0\") (at \"0000000000000000000000000000000000000000\") (predicted \"shop:1.0\"))\n"))
+    ('("--dry-run" "(shop/build :at \"main\" :version \"2.0\")")
      ;; Dry, after a change concione cannot see further: (unpredictable), and 3.
-     (sinopia-err '(exit 3 "(step (shop/build (version . \"2.0\")) (at \"0000000000000000000000000000000000000000\") (unpredictable))\n" "")))
-    ('("--yes" "(shop/build (version . \"1.0\"))")
-     (sinopia-ok "(step (shop/build (version . \"1.0\")) (at \"0000000000000000000000000000000000000000\") (answered \"shop:1.0\"))\n"))
+     (sinopia-err '(exit 3 "(step (shop/build :version \"2.0\") (at \"0000000000000000000000000000000000000000\") (unpredictable))\n" "")))
+    ('("--yes" "(shop/build :at \"main\" :version \"1.0\")")
+     (sinopia-ok "(step (shop/build :version \"1.0\") (at \"0000000000000000000000000000000000000000\") (answered \"shop:1.0\"))\n"))
     (_ (sinopia-err (list 'no-answer args)))))
 
 (defvar messo-test--requests nil
@@ -71,7 +79,8 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
      #'ignore)))
 
 (defconst messo-test--options
-  '(:server "http://127.0.0.1:8080" :concione "concione" :session "/s.eld" :turns 6)
+  '(:server "http://127.0.0.1:8080" :concione "concione" :session "/s.eld" :turns 6
+    :at (("shop" . "main")))
   "The options of the calls of the tests.")
 
 (defun messo-test--options (&rest more)
@@ -89,15 +98,14 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 ;;;; The grammar
 
 (ert-deftest messo-the-grammar-says-only-the-messages-that-concione-answers ()
-  (should (equal (messo-grammar '((shop/version (:autonomy read :asks ((env string)))))
+  (should (equal (messo-grammar '((shop/version (:autonomy read :at "main" :asks ((env string)))))
                                 '((greet (name &optional greeting) "Greet.")))
                  (concat "root ::= message\n"
                          "message ::= say | ask | verb-0 | composition-0\n"
-                         "verb-0 ::= \"(shop/version\" at? \" (env . \" string \")\" \")\"\n"
-                         "composition-0 ::= \"(greet\" \" (name . \" string \")\" (\" (greeting . \" string \")\")? \")\"\n"
+                         "verb-0 ::= \"(shop/version :at \\\"main\\\"\" \" :env \" string \")\"\n"
+                         "composition-0 ::= \"(greet\" \" :name \" string (\" :greeting \" string)? \")\"\n"
                          "say ::= \"(say \" string \")\"\n"
                          "ask ::= \"(ask \" string \")\"\n"
-                         "at ::= \" (at . \" string \")\"\n"
                          "string ::= \"\\\"\" char* \"\\\"\"\n"
                          "char ::= [^\"\\\\\\x7F\\x00-\\x1F] | \"\\\\\" [\"\\\\nt]\n"
                          "char-nonl ::= [^\"\\\\\\x7F\\x00-\\x1F] | \"\\\\\" [\"\\\\t]\n"
@@ -105,14 +113,14 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
                          "think ::= \"<think>\" [^<]* \"</think>\" [ \\n]*"))))
 
 (ert-deftest messo-what-a-model-cannot-send-is-not-in-the-grammar ()
-  (let* ((verbs (seq-map #'cdr (messo--read-lines messo-test--verbs-text)))
+  (let* ((verbs (messo-test--verbs))
          (grammar (messo-grammar verbs '((all (&rest xs) "All.") (ship (service env) "Ship.")) t)))
     ;; Not the verb with a secret word, nor the one concione does not speak to, nor &rest.
     (should-not (string-search "shop/login" grammar))
     (should-not (string-search "shop/old" grammar))
     (should-not (string-search "(all" grammar))
-    (should (string-search "\"(shop/build\" at? \" (version . \" string \")\" \")\"" grammar))
-    (should (string-search "\"(ship\" \" (service . \" string \")\" \" (env . \" string \")\" \")\"" grammar))
+    (should (string-search "\"(shop/build :at \\\"main\\\"\" \" :version \" string \")\"" grammar))
+    (should (string-search "\"(ship\" \" :service \" string \" :env \" string \")\"" grammar))
     (should (string-prefix-p "root ::= think message\n" grammar)))
   (should (string-search "message ::= say | ask\n" (messo-grammar nil nil))))
 
@@ -122,7 +130,7 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 ;;;; Shapes
 
 (defconst messo-test--typed
-  '(shop/deploy (:autonomy write
+  '(shop/deploy (:autonomy write :at "main"
                  :asks ((env environment) (what target) (replicas nat) (note string :doc "a note"))
                  :types ((environment (staging) (prod))
                          (target (branch (name string)) (commit (rev commit)))
@@ -131,11 +139,11 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 
 (ert-deftest messo-the-grammar-keeps-each-value-to-its-type ()
   (let ((grammar (messo-grammar (list messo-test--typed) nil)))
-    (should (string-search (concat "verb-0 ::= \"(shop/deploy\" at?"
-                                   " \" (env . \\\"\" sum-shop-environment \"\\\")\""
-                                   " \" (what . \\\"\" sum-shop-target \"\\\")\""
-                                   " \" (replicas . \\\"\" [0-9]+ \"\\\")\""
-                                   " \" (note . \" string \")\" \")\"\n")
+    (should (string-search (concat "verb-0 ::= \"(shop/deploy :at \\\"main\\\"\""
+                                   " \" :env \\\"\" sum-shop-environment \"\\\"\""
+                                   " \" :what \\\"\" sum-shop-target \"\\\"\""
+                                   " \" :replicas \\\"\" [0-9]+ \"\\\"\""
+                                   " \" :note \" string \")\"\n")
                            grammar))
     (should (string-search "sum-shop-environment ::= \"staging\" | \"prod\"\n" grammar))
     ;; A string inside a value of a sum is between quotes that are escaped, in a string of Lisp.
@@ -144,9 +152,9 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
                            grammar))))
 
 (ert-deftest messo-the-types-of-two-objects-never-meet ()
-  (let ((grammar (messo-grammar '((shop/deploy (:autonomy write :asks ((env environment))
+  (let ((grammar (messo-grammar '((shop/deploy (:autonomy write :at "main" :asks ((env environment))
                                                 :types ((environment (staging) (prod)))))
-                                  (bank/pay (:autonomy write :asks ((env environment))
+                                  (bank/pay (:autonomy write :at "main" :asks ((env environment))
                                              :types ((environment (sandbox) (live))))))
                                 nil)))
     (should (string-search "sum-shop-environment ::= \"staging\" | \"prod\"\n" grammar))
@@ -155,9 +163,9 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 (ert-deftest messo-the-message-the-grammar-allows-is-the-one-concione-reads ()
   ;; What the grammar lets the model write, read back, is a value of the type.
   (let ((message (car (read-from-string
-                       (format "(shop/deploy (env . \"prod\") (what . \"(commit \\\"%s\\\")\") (replicas . \"3\"))"
+                       (format "(shop/deploy :at \"main\" :env \"prod\" :what \"(commit \\\"%s\\\")\" :replicas \"3\")"
                                (make-string 40 ?a))))))
-    (should (equal (car (read-from-string (alist-get 'what (cdr message))))
+    (should (equal (car (read-from-string (plist-get (cdr message) :what)))
                    (list 'commit (make-string 40 ?a))))))
 
 (ert-deftest messo-the-shapes-of-rx-it-knows ()
@@ -182,25 +190,27 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 
 (ert-deftest messo-a-secret-word-is-secret-however-it-is-written ()
   ;; A word not of the form of interface 1.0 may hide a secret.
-  (should-not (messo-grammar-usable-p '(shop/login (:autonomy read :asks ((access "first written" secret))))))
-  (should-not (messo-grammar-usable-p '(shop/login (:autonomy read :asks ((access token :secret t))))))
-  (should (messo-grammar-usable-p '(shop/version (:autonomy read :asks ((env environment)))))))
+  (should-not (messo-grammar-usable-p '(shop/login (:autonomy read :at "main" :asks ((access "first written" secret))))))
+  (should-not (messo-grammar-usable-p '(shop/login (:autonomy read :at "main" :asks ((access token :secret t))))))
+  (should (messo-grammar-usable-p '(shop/version (:autonomy read :at "main" :asks ((env environment))))))
+  ;; At which branch, the human says: without it there is no message.
+  (should-not (messo-grammar-usable-p '(shop/version (:autonomy read :asks ((env environment)))))))
 
 ;;;; The model
 
 (ert-deftest messo-the-prompt-starts-with-what-does-not-change ()
-  (let* ((verbs (seq-map #'cdr (messo--read-lines messo-test--verbs-text)))
+  (let* ((verbs (messo-test--verbs))
          (prompt (messo-model-prompt verbs '((ship (service env) "Ship.")) "the version?"
-                                     '(("(shop/version (env . \"staging\"))" . "(step x (answered \"1.0\"))")))))
+                                     '(("(shop/version :at \"main\" :env \"staging\")" . "(step x (answered \"1.0\"))")))))
     (should (string-prefix-p (concat "<|im_start|>system\n" messo-model-rules) prompt))
-    (should (string-search "(shop/version (env . string))  ; reads, gives string\n" prompt))
+    (should (string-search "(shop/version :at \"main\" :env string)  ; reads, gives string\n" prompt))
     (should-not (string-search "(shop/login" prompt))
     (let ((catalog (messo-model-catalog (list messo-test--typed) nil)))
-      (should (string-search "(shop/deploy (env . environment) (what . target) (replicas . nat) (note . string))  ; writes\n"
+      (should (string-search "(shop/deploy :at \"main\" :env environment :what target :replicas nat :note string)  ; writes\n"
                              catalog))
       (should (string-search "shop: (environment (staging) (prod))\nshop: (target (branch (name string)) (commit (rev commit)))\n"
                              catalog)))
-    (should (string-search "(ship (service . string) (env . string))  ; a composition, which may write\n" prompt))
+    (should (string-search "(ship :service string :env string)  ; a composition, which may write\n" prompt))
     (should-not (string-search "Ship." prompt))
     (should-not (string-search "shop/login" prompt))
     (should (string-search "<|im_start|>user\nthe version?<|im_end|>\n" prompt))
@@ -212,8 +222,8 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 (ert-deftest messo-what-the-model-wrote-is-read-and-never-evaluated ()
   (should (equal (messo-model-content "{\"content\":\"(say \\\"hi\\\")\",\"stop\":true}") '(ok "(say \"hi\")")))
   (should (eq (car (messo-model-content "<html>")) 'err))
-  (should (equal (messo-model-message "<think>\nfirst I read.\n</think>\n\n(shop/version (env . \"x\"))\n")
-                 '(ok (shop/version (env . "x")))))
+  (should (equal (messo-model-message "<think>\nfirst I read.\n</think>\n\n(shop/version :at \"main\" :env \"x\")\n")
+                 '(ok (shop/version :at "main" :env "x"))))
   (should (equal (messo-model-message "(say \"done\")") '(ok (say "done"))))
   (should (eq (car (messo-model-message "(say \"a\") (say \"b\")")) 'err))
   (should (eq (car (messo-model-message "Sure! Here is the message:")) 'err)))
@@ -230,16 +240,16 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 (ert-deftest messo-reads-and-says ()
   (pcase-let ((`(,out ,err ,code ,files)
                (messo-test--run (messo-plan (messo-test--options) "che versione ha shop in staging?")
-                                '("(shop/version (env . \"staging\"))" "(say \"In staging shop is 1.0.\")"))))
-    (should (equal out (concat "(sent (shop/version (env . \"staging\")))\n"
-                               "(step (shop/version (env . \"staging\")) (at \"0000000000000000000000000000000000000000\") (answered \"1.0\"))\n"
+                                '("(shop/version :at \"main\" :env \"staging\")" "(say \"In staging shop is 1.0.\")"))))
+    (should (equal out (concat "(sent (shop/version :at \"main\" :env \"staging\"))\n"
+                               "(step (shop/version :env \"staging\") (at \"0000000000000000000000000000000000000000\") (answered \"1.0\"))\n"
                                "(say \"In staging shop is 1.0.\")\n")))
     (should (equal err ""))
     (should (= code 0))
     ;; The second time, the model reads the answer; and the grammar was the one of the catalog.
-    (should (string-search "<tool_response>\n(step (shop/version (env . \"staging\")) (at \"0000000000000000000000000000000000000000\") (answered \"1.0\"))\n</tool_response>"
+    (should (string-search "<tool_response>\n(step (shop/version :env \"staging\") (at \"0000000000000000000000000000000000000000\") (answered \"1.0\"))\n</tool_response>"
                            (messo-test--prompt 1)))
-    (should (string-search "verb-1 ::= \"(shop/version\"" (alist-get 'grammar (car messo-test--requests))))
+    (should (string-search "verb-1 ::= \"(shop/version :at \\\"main\\\"\"" (alist-get 'grammar (car messo-test--requests))))
     (let ((session (messo-test--session files)))
       (should (equal (plist-get session :said) "In staging shop is 1.0."))
       (should (equal (length (plist-get session :turns)) 2)))
@@ -250,13 +260,13 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 (ert-deftest messo-what-would-change-waits-for-the-human ()
   (pcase-let* ((`(,out ,_ ,code ,files)
                 (messo-test--run (messo-plan (messo-test--options) "build 1.0")
-                                 '("(shop/build (version . \"1.0\"))"))))
+                                 '("(shop/build :at \"main\" :version \"1.0\")"))))
     (should (= code 3))
-    (should (equal out (concat "(sent (shop/build (version . \"1.0\")))\n"
-                               "(proposed \"(shop/build (version . \\\"1.0\\\"))\")\n"
-                               "(step (shop/build (version . \"1.0\")) (at \"0000000000000000000000000000000000000000\") (predicted \"shop:1.0\"))\n"
+    (should (equal out (concat "(sent (shop/build :at \"main\" :version \"1.0\"))\n"
+                               "(proposed \"(shop/build :at \\\"main\\\" :version \\\"1.0\\\")\")\n"
+                               "(step (shop/build :version \"1.0\") (at \"0000000000000000000000000000000000000000\") (predicted \"shop:1.0\"))\n"
                                "(waiting \"messo --approve sends it, messo --refuse does not\")\n")))
-    (should (equal (plist-get (messo-test--session files) :pending) "(shop/build (version . \"1.0\"))"))
+    (should (equal (plist-get (messo-test--session files) :pending) "(shop/build :at \"main\" :version \"1.0\")"))
     ;; Asked again, without a word of the human, it still waits, and the model is not asked.
     (should (= (nth 2 (messo-test--run (messo-plan (messo-test--options) nil) nil files)) 3))
     (should (null messo-test--requests))
@@ -265,10 +275,10 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
                  (messo-test--run (messo-plan (messo-test--options :approve t) nil)
                                   '("(say \"Built shop:1.0.\")") files)))
       (should (= code 0))
-      (should (string-prefix-p (concat "(sent (shop/build (version . \"1.0\")))\n"
-                                       "(step (shop/build (version . \"1.0\")) (at \"0000000000000000000000000000000000000000\") (answered \"shop:1.0\"))\n")
+      (should (string-prefix-p (concat "(sent (shop/build :at \"main\" :version \"1.0\"))\n"
+                                       "(step (shop/build :version \"1.0\") (at \"0000000000000000000000000000000000000000\") (answered \"shop:1.0\"))\n")
                                out))
-      (should (string-search "<tool_response>\n(step (shop/build (version . \"1.0\")) (at \"0000000000000000000000000000000000000000\") (answered \"shop:1.0\"))\n</tool_response>"
+      (should (string-search "<tool_response>\n(step (shop/build :version \"1.0\") (at \"0000000000000000000000000000000000000000\") (answered \"shop:1.0\"))\n</tool_response>"
                              (messo-test--prompt 0)))
       (should-not (plist-get (messo-test--session files) :pending)))))
 
@@ -276,27 +286,27 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
   ;; Dry, concione leaves with 3 at (unpredictable): not a failure, a message for the human.
   (pcase-let* ((`(,_ ,_ ,code ,files)
                 (messo-test--run (messo-plan (messo-test--options) "build 2.0")
-                                 '("(shop/build (version . \"2.0\"))"))))
+                                 '("(shop/build :at \"main\" :version \"2.0\")"))))
     (should (= code 3))
-    (should (equal (plist-get (messo-test--session files) :pending) "(shop/build (version . \"2.0\"))"))
+    (should (equal (plist-get (messo-test--session files) :pending) "(shop/build :at \"main\" :version \"2.0\")"))
     (should (string-search "(unpredictable)" (plist-get (messo-test--session files) :prediction)))))
 
 (ert-deftest messo-what-the-human-refuses-the-model-is-told ()
   (pcase-let* ((`(,_ ,_ ,_ ,files) (messo-test--run (messo-plan (messo-test--options) "build 1.0")
-                                                    '("(shop/build (version . \"1.0\"))")))
+                                                    '("(shop/build :at \"main\" :version \"1.0\")")))
                (`(,out ,_ ,code ,_) (messo-test--run (messo-plan (messo-test--options :refuse t) nil)
                                                      '("(say \"Not built: you did not want it.\")") files)))
     (should (= code 0))
-    (should (string-prefix-p "(refused (shop/build (version . \"1.0\")))\n" out))
+    (should (string-prefix-p "(refused (shop/build :at \"main\" :version \"1.0\"))\n" out))
     (should (string-search "<tool_response>\n(refused)\n</tool_response>"
                            (messo-test--prompt 0)))))
 
 (ert-deftest messo-what-fails-goes-back-to-the-model ()
   (pcase-let ((`(,out ,_ ,code ,_)
                (messo-test--run (messo-plan (messo-test--options) "version on the moon")
-                                '("(shop/version (env . \"moon\"))" "(say \"There is no moon.\")"))))
+                                '("(shop/version :at \"main\" :env \"moon\")" "(say \"There is no moon.\")"))))
     (should (= code 0))
-    (should (string-search "(failed \"(shop/version (env . \\\"moon\\\"))\")\n" out))
+    (should (string-search "(failed \"(shop/version :at \\\"main\\\" :env \\\"moon\\\")\")\n" out))
     (should (string-search "<tool_response>\n(failed 1 \"no moon\")\n</tool_response>" (messo-test--prompt 1)))))
 
 (ert-deftest messo-a-server-without-the-grammar-is-told-and-counted ()
@@ -311,13 +321,36 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 (ert-deftest messo-the-turns-are-counted ()
   (pcase-let ((`(,out ,_ ,code ,_)
                (messo-test--run (messo-plan (messo-test--options :turns 2) "t")
-                                (make-list 5 "(shop/version (env . \"staging\"))"))))
+                                (make-list 5 "(shop/version :at \"main\" :env \"staging\")"))))
     (should (= code 4))
     (should (string-suffix-p "(stopped \"2 messages, and no last words\")\n" out))))
 
 (ert-deftest messo-a-model-that-does-not-answer-is-1 ()
   (should (equal (seq-take (messo-test--run (messo-plan (messo-test--options) "t") nil) 3)
                  '("" "connection refused\n[ERROR] the model does not answer at http://127.0.0.1:8080: connection refused (7)\n" 1))))
+
+;;;; The branches
+
+(ert-deftest messo-the-human-says-at-which-branch-each-object-is-asked ()
+  ;; An object with none is not asked, and that is said; one that is not there is a wrong call.
+  (pcase-let ((`(,_ ,err ,code ,files)
+               (messo-test--run (messo-plan (plist-put (messo-test--options) :at nil) "t") '("(say \"ok\")"))))
+    (should (equal (list err code) '("messo: no --at for shop: its verbs are not asked\n" 0)))
+    (should-not (plist-get (messo-test--session files) :verbs)))
+  (should (equal (seq-take (messo-test--run (messo-plan (plist-put (messo-test--options) :at '(("moon" . "main"))) "t") nil) 3)
+                 '("" "messo: --at moon: not in the catalog\n" 2)))
+  ;; The model does not choose another, even where the server does not keep to the grammar.
+  (let ((session (list :verbs (messo-test--verbs) :compositions '((ship (service env) "Ship.")))))
+    (should (messo--sendable session '(shop/version :at "main" :env "x")))
+    (should (messo--sendable session '(ship :service "shop" :env "x")))
+    (dolist (message '((shop/version :at "dev" :env "x") (shop/version :env "x") (shop/version (env . "x"))
+                       (shop/version :at "main" :env (kill-emacs)) (shop/version :at "main" :env)))
+      (should-not (messo--sendable session message))))
+  ;; From the command line: each --at counts.
+  (let (seen)
+    (cl-letf (((symbol-function 'messo-plan) (lambda (options _task) (setq seen (plist-get options :at)) nil)))
+      (messo-script (sinopia-script-input :argv '("--at" "shop=main" "--at=bank=feat/a=b" "t"))))
+    (should (equal seen '(("shop" . "main") ("bank" . "feat/a=b"))))))
 
 ;;;; Questions
 
@@ -334,9 +367,9 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
     ;; Answered: the model reads the answer, and goes on.
     (pcase-let ((`(,out ,_ ,code ,files)
                  (messo-test--run (messo-plan (messo-test--options :answer "staging") nil)
-                                  '("(shop/version (env . \"staging\"))" "(say \"1.0\")") files)))
+                                  '("(shop/version :at \"main\" :env \"staging\")" "(say \"1.0\")") files)))
       (should (= code 0))
-      (should (string-prefix-p "(human \"staging\")\n(sent (shop/version (env . \"staging\")))\n" out))
+      (should (string-prefix-p "(human \"staging\")\n(sent (shop/version :at \"main\" :env \"staging\"))\n" out))
       (should (string-search (concat "<|im_start|>assistant\n(ask \"Which environment, staging or prod?\")<|im_end|>\n"
                                      "<|im_start|>user\n<tool_response>\n(human \"staging\")\n</tool_response>")
                              (messo-test--prompt 0)))
@@ -376,6 +409,8 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
     (should (= (funcall code "--turns" "0" "a task") 2))
     (should (= (funcall code "one" "two") 2))
     (should (= (funcall code "--moon") 2))
+    (should (= (funcall code "--at" "shop" "a task") 2))
+    (should (= (funcall code "--at" "shop=main" "--approve") 2))
     ;; Without a task and without a session there is nothing to go on with.
     (should (= (funcall code "--session" "/nowhere.eld") 2))))
 

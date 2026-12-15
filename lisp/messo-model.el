@@ -24,15 +24,15 @@ concione delivers them to the repositories, which answer for themselves. Each tu
 exactly one message, a line of Lisp, and nothing else.
 
 A message is one of:
-- a verb of an object, (OBJECT/VERB (WORD . \"VALUE\")...), with the words it asks, in order;
-  it may be asked at a branch or a commit first: (OBJECT/VERB (at . \"main\") (WORD . \"VALUE\")...)
+- a verb of an object, (OBJECT/VERB :at \"BRANCH\" :WORD \"VALUE\"...), with the words it asks, in
+  order, at the branch written in the list of the verbs;
 - a composition, which sends several messages itself, with its words;
 - (ask \"QUESTION\"), to the human, when the task leaves out something you must know, as which
   environment or which commit: never guess it. The answer comes back as (human \"ANSWER\").
 - (say \"TEXT\"), to the human: it ends your work. Say what you found or did, or why you could not.
 Every value is a string. A word of type string takes any text; nat takes digits; a sum is one
-of its constructors, written as Lisp inside the string: (env . \"staging\"),
-(what . \"(commit \\\"0123\\\")\"); a type (NAME :string FORM) is a string of that form, in rx.
+of its constructors, written as Lisp inside the string: :env \"staging\",
+:what \"(commit \\\"0123\\\")\"; a type (NAME :string FORM) is a string of that form, in rx.
 
 Concione answers each message with lines of Lisp:
   (step MESSAGE (at COMMIT) (answered VALUE))   a verb answered, at that commit
@@ -50,7 +50,8 @@ Read before you change. Do not send the same message twice unless something has 
   "The line that tells the model of VERB, (NAME INTERFACE)."
   (pcase-let* ((`(,name ,interface) verb)
                (asks (seq-map #'messo-grammar-word (plist-get interface :asks))))
-    (concat (format "(%s%s)" name (mapconcat (lambda (word) (format " (%s . %s)" (car word) (nth 1 word))) asks ""))
+    (concat (format "(%s :at %S%s)" name (plist-get interface :at)
+                    (mapconcat (lambda (word) (format " :%s %s" (car word) (nth 1 word))) asks ""))
             (format "  ; %s" (if (eq (plist-get interface :autonomy) 'read) "reads" "writes"))
             (let ((gives (plist-get interface :gives)))
               (if (and gives (symbolp gives)) (format ", gives %s" gives) "")))))
@@ -72,8 +73,8 @@ Its words are strings; its documentation is for who reads its code."
   (pcase-let* ((`(,name ,args . ,_) composition)
                (`(,required ,optional) (messo-grammar-args args)))
     (concat (format "(%s%s%s)" name
-                    (mapconcat (lambda (word) (format " (%s . string)" word)) required "")
-                    (mapconcat (lambda (word) (format " [(%s . string)]" word)) optional ""))
+                    (mapconcat (lambda (word) (format " :%s string" word)) required "")
+                    (mapconcat (lambda (word) (format " [:%s string]" word)) optional ""))
             "  ; a composition, which may write")))
 
 (defun messo-model-catalog (verbs compositions)
