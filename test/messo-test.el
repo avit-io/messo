@@ -33,9 +33,9 @@
   (pcase args
     ('("(catalog)")
      (sinopia-ok (concat "(object shop \"git+ssh://git.example/shop\")\n"
-                         "(composition ship (service env) \"Ship the last commit of the branch of ENV.\")\n"
-                         "(composition greet (name &optional greeting) \"Greet.\")\n"
-                         "(composition all (&rest xs) \"All.\")\n")))
+                         "(cl-defun ship (&key service env) \"Ship the last commit of the branch of ENV.\")\n"
+                         "(cl-defun greet (&key name (greeting \"hello\")) \"Greet.\")\n"
+                         "(cl-defun all (&rest xs) \"All.\")\n")))
     ('("(verbs shop :at \"main\")") (sinopia-ok messo-test--verbs-text))
     ('("--dry-run" "(shop/version :at \"main\" :env \"staging\")")
      (sinopia-ok "(step (shop/version :env \"staging\") (at \"0000000000000000000000000000000000000000\") (answered \"1.0\"))\n"))
@@ -99,11 +99,11 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 
 (ert-deftest messo-the-grammar-says-only-the-messages-that-concione-answers ()
   (should (equal (messo-grammar '((shop/version (:autonomy read :at "main" :asks ((env string)))))
-                                '((greet (name &optional greeting) "Greet.")))
+                                '((greet (&key name (greeting "hello")) "Greet.")))
                  (concat "root ::= message\n"
-                         "message ::= say | ask | verb-0 | composition-0\n"
+                         "message ::= say | ask | verb-0 | function-0\n"
                          "verb-0 ::= \"(shop/version :at \\\"main\\\"\" \" :env \" string \")\"\n"
-                         "composition-0 ::= \"(greet\" \" :name \" string (\" :greeting \" string)? \")\"\n"
+                         "function-0 ::= \"(greet\" \" :name \" string (\" :greeting \" string)? \")\"\n"
                          "say ::= \"(say \" string \")\"\n"
                          "ask ::= \"(ask \" string \")\"\n"
                          "string ::= \"\\\"\" char* \"\\\"\"\n"
@@ -114,7 +114,7 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 
 (ert-deftest messo-what-a-model-cannot-send-is-not-in-the-grammar ()
   (let* ((verbs (messo-test--verbs))
-         (grammar (messo-grammar verbs '((all (&rest xs) "All.") (ship (service env) "Ship.")) t)))
+         (grammar (messo-grammar verbs '((all (&rest xs) "All.") (ship (&key service env) "Ship.")) t)))
     ;; Not the verb with a secret word, nor the one concione does not speak to, nor &rest.
     (should-not (string-search "shop/login" grammar))
     (should-not (string-search "shop/old" grammar))
@@ -200,7 +200,7 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 
 (ert-deftest messo-the-prompt-starts-with-what-does-not-change ()
   (let* ((verbs (messo-test--verbs))
-         (prompt (messo-model-prompt verbs '((ship (service env) "Ship.")) "the version?"
+         (prompt (messo-model-prompt verbs '((ship (&key service env) "Ship.")) "the version?"
                                      '(("(shop/version :at \"main\" :env \"staging\")" . "(step x (answered \"1.0\"))")))))
     (should (string-prefix-p (concat "<|im_start|>system\n" messo-model-rules) prompt))
     (should (string-search "(shop/version :at \"main\" :env string)  ; reads, gives string\n" prompt))
@@ -210,7 +210,7 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
                              catalog))
       (should (string-search "shop: (environment (staging) (prod))\nshop: (target (branch (name string)) (commit (rev commit)))\n"
                              catalog)))
-    (should (string-search "(ship :service string :env string)  ; a composition, which may write\n" prompt))
+    (should (string-search "(ship :service string :env string)  ; a function, which may write\n" prompt))
     (should-not (string-search "Ship." prompt))
     (should-not (string-search "shop/login" prompt))
     (should (string-search "<|im_start|>user\nthe version?<|im_end|>\n" prompt))
@@ -340,7 +340,7 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
   (should (equal (seq-take (messo-test--run (messo-plan (plist-put (messo-test--options) :at '(("moon" . "main"))) "t") nil) 3)
                  '("" "messo: --at moon: not in the catalog\n" 2)))
   ;; The model does not choose another, even where the server does not keep to the grammar.
-  (let ((session (list :verbs (messo-test--verbs) :compositions '((ship (service env) "Ship.")))))
+  (let ((session (list :verbs (messo-test--verbs) :functions '((ship (&key service env) "Ship.")))))
     (should (messo--sendable session '(shop/version :at "main" :env "x")))
     (should (messo--sendable session '(ship :service "shop" :env "x")))
     (dolist (message '((shop/version :at "dev" :env "x") (shop/version :env "x") (shop/version (env . "x"))

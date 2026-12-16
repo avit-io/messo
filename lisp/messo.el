@@ -56,7 +56,7 @@
   :type 'string)
 
 (defcustom messo-concione "concione"
-  "The command of concione: the one that knows the objects and compositions."
+  "The command of concione: the one that knows the objects and functions."
   :type 'string)
 
 (defcustom messo-session-file (locate-user-emacs-file "messo.eld")
@@ -185,7 +185,7 @@ it as :at.  One that has none is not asked, and that is said."
 
 (defun messo--catalog (options k)
   "The plan that asks concione of OPTIONS what there is.
-Then K of the verbs and the compositions: see `messo--verbs'."
+Then K of the verbs and the functions: see `messo--verbs'."
   (messo--concione
    options 'ask '("(catalog)")
    (lambda (result)
@@ -193,13 +193,13 @@ Then K of the verbs and the compositions: see `messo--verbs'."
        (`(ok ,text)
         (let* ((values (messo--read-lines text))
                (objects (seq-keep (lambda (value) (pcase value (`(object ,name ,_) name))) values))
-               (compositions (seq-keep (lambda (value) (pcase value (`(composition . ,composition) composition)))
+               (functions (seq-keep (lambda (value) (pcase value (`(cl-defun . ,function) function)))
                                        values))
                (unknown (seq-find (lambda (object) (not (memq (intern object) objects)))
                                   (seq-map #'car (plist-get options :at)))))
           (if unknown
               (messo--fail (format "messo: --at %s: not in the catalog" unknown) 2)
-            (messo--verbs options objects (lambda (verbs) (funcall k verbs compositions))))))
+            (messo--verbs options objects (lambda (verbs) (funcall k verbs functions))))))
        (_ (messo--fail (format "[ERROR] concione does not say what there is: %s" (messo--why result))))))))
 
 (defun messo--why (result)
@@ -252,7 +252,7 @@ at (unpredictable), where it cannot see further."
        (and (seq-every-p (pcase-lambda (`(,word ,value)) (and (keywordp word) (stringp value)))
                          (seq-split words 2))
             (if verb (equal (plist-get words :at) (plist-get (nth 1 verb) :at))
-              (assq head (plist-get session :compositions)))
+              (assq head (plist-get session :functions)))
             'send)))))
 
 (defun messo--with-turn (session text answer)
@@ -289,9 +289,9 @@ It leaves with 5."
 Then K of the result."
   (let* ((think (plist-get options :think))
          (turns (last (plist-get session :turns) messo--kept-turns))
-         (prompt (messo-model-prompt (plist-get session :verbs) (plist-get session :compositions)
+         (prompt (messo-model-prompt (plist-get session :verbs) (plist-get session :functions)
                                      (plist-get session :task) turns think))
-         (grammar (messo-grammar (plist-get session :verbs) (plist-get session :compositions) think)))
+         (grammar (messo-grammar (plist-get session :verbs) (plist-get session :functions) think)))
     (list (sinopia-effect-ask
            (sinopia-effect-input
             ;; Not a secret: the request goes on the standard input of curl, where it may be long.
@@ -408,8 +408,8 @@ OPTIONS is a plist: :server, :concione, :session, :turns, :think, :approve and
   (messo-leash
    (if task
        (messo--catalog options
-                       (lambda (verbs compositions)
-                         (messo--go options (list :task task :verbs verbs :compositions compositions :turns nil)
+                       (lambda (verbs functions)
+                         (messo--go options (list :task task :verbs verbs :functions functions :turns nil)
                                     0)))
      (list (sinopia-effect-read
             (plist-get options :session)
