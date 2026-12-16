@@ -47,11 +47,11 @@
         "ocra": "ocra"
       },
       "locked": {
-        "lastModified": 1797272098,
-        "narHash": "sha256-YIiVYU6cOeXq/RpOQm47lleSvFYW2G/LdZCJbGnJiXI=",
+        "lastModified": 1797357263,
+        "narHash": "sha256-x2/CWZy1vYpspbKc/b2qxH0laxsGXbj6b3pZUF+JPuI=",
         "owner": "avit-io",
         "repo": "sinopia",
-        "rev": "5d6e4cfb4fda7f44378da84427f43fc481a0c01f",
+        "rev": "2096fc15604ae6d6fab6a2d7e0c0d390eff65c02",
         "type": "github"
       },
       "original": {
