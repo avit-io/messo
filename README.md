@@ -72,7 +72,7 @@ GGUF. Su un notebook va bene Qwen3.5 9B in Q4_K_M, circa 6 GB:
 llama-server -m Qwen3.5-9B-Q4_K_M.gguf -c 16384 --port 8080
 ```
 
-e un Concione fatto proprio con un catalogo (`concione.lib.concione`). A che ramo si chiede ogni
+e un Concione fatto proprio con un catalogo (`concione.lib.gateway`). A che ramo si chiede ogni
 oggetto lo dice chi lancia messo, con `--at OGGETTO=RAMO`, una volta per oggetto: i verbi di un
 oggetto senza ramo non si chiedono, e messo lo dice. Poi:
 
