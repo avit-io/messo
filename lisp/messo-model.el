@@ -26,7 +26,7 @@ exactly one message, a line of Lisp, and nothing else.
 A message is one of:
 - a verb of an object, (OBJECT/VERB :at \"BRANCH\" :WORD \"VALUE\"...), with the words it asks, in
   order, at the branch written in the list of the verbs;
-- a composition, which sends several messages itself, with its words;
+- a function, which sends several messages itself, with its words;
 - (ask \"QUESTION\"), to the human, when the task leaves out something you must know, as which
   environment or which commit: never guess it. The answer comes back as (human \"ANSWER\").
 - (say \"TEXT\"), to the human: it ends your work. Say what you found or did, or why you could not.
@@ -36,11 +36,11 @@ of its constructors, written as Lisp inside the string: :env \"staging\",
 
 Concione answers each message with lines of Lisp:
   (step MESSAGE (at COMMIT) (answered VALUE))   a verb answered, at that commit
-  (done VALUE)                      a composition gave its value
+  (done VALUE)                      a function gave its value
   (failed CODE \"WHY\")               it failed: read why, and send a better message
   (refused)                         the human did not want it: do something else, or say why not
   (not-a-message)                   what you wrote is not one message
-  (no-such HEAD)                    there is no verb or composition HEAD
+  (no-such HEAD)                    there is no verb or function HEAD
 A message that would change something is shown to the human before it is sent.
 
 Read before you change. Do not send the same message twice unless something has changed."
@@ -67,42 +67,42 @@ Read before you change. Do not send the same message twice unless something has 
             (push (format "%s: %S" object declaration) lines)))))
     (reverse lines)))
 
-(defun messo-model--composition-line (composition)
-  "The line that tells the model of COMPOSITION, (NAME ARGS DOC).
+(defun messo-model--function-line (function)
+  "The line that tells the model of FUNCTION, (NAME ARGS DOC).
 Its words are strings; its documentation is for who reads its code."
-  (pcase-let* ((`(,name ,args . ,_) composition)
+  (pcase-let* ((`(,name ,args . ,_) function)
                (`(,required ,optional) (messo-grammar-args args)))
     (concat (format "(%s%s%s)" name
                     (mapconcat (lambda (word) (format " :%s string" word)) required "")
                     (mapconcat (lambda (word) (format " [:%s string]" word)) optional ""))
-            "  ; a composition, which may write")))
+            "  ; a function, which may write")))
 
-(defun messo-model-catalog (verbs compositions)
-  "What the model is told of VERBS and COMPOSITIONS, those it can send."
+(defun messo-model-catalog (verbs functions)
+  "What the model is told of VERBS and FUNCTIONS, those it can send."
   (let ((verbs (seq-filter #'messo-grammar-usable-p verbs))
-        (compositions (seq-filter (lambda (composition) (messo-grammar-args (nth 1 composition)))
-                                  compositions)))
+        (functions (seq-filter (lambda (function) (messo-grammar-args (nth 1 function)))
+                                  functions)))
     (concat "The verbs:\n"
             (if verbs (mapconcat (lambda (verb) (concat (messo-model--verb-line verb) "\n")) verbs "")
               "(none)\n")
             (let ((types (messo-model--types verbs)))
               (if types (concat "\nThe types, of each object:\n" (mapconcat (lambda (line) (concat line "\n")) types ""))
                 ""))
-            "\nThe compositions:\n"
-            (if compositions
-                (mapconcat (lambda (composition) (concat (messo-model--composition-line composition) "\n"))
-                           compositions "")
+            "\nThe functions:\n"
+            (if functions
+                (mapconcat (lambda (function) (concat (messo-model--function-line function) "\n"))
+                           functions "")
               "(none)\n"))))
 
 (defun messo-model--turn (role text)
   "TEXT as a turn of ROLE, in ChatML."
   (format "<|im_start|>%s\n%s<|im_end|>\n" role text))
 
-(defun messo-model-prompt (verbs compositions task turns &optional think)
-  "The prompt of TASK, with VERBS and COMPOSITIONS, after TURNS.
+(defun messo-model-prompt (verbs functions task turns &optional think)
+  "The prompt of TASK, with VERBS and FUNCTIONS, after TURNS.
 TURNS are (TEXT . ANSWER), the oldest first.  Without THINK the model is told
 to answer at once, with an empty thought."
-  (concat (messo-model--turn "system" (concat messo-model-rules "\n\n" (messo-model-catalog verbs compositions)))
+  (concat (messo-model--turn "system" (concat messo-model-rules "\n\n" (messo-model-catalog verbs functions)))
           (messo-model--turn "user" task)
           (mapconcat (pcase-lambda (`(,text . ,answer))
                        (concat (messo-model--turn "assistant" text)

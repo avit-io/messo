@@ -4,12 +4,12 @@
 
 ;;; Commentary:
 ;; A model that speaks to concione writes one message a turn, and only one that concione
-;; answers: (OBJECT/VERB :at "BRANCH" :WORD "VALUE"...) with the words it asks, a composition with
+;; answers: (OBJECT/VERB :at "BRANCH" :WORD "VALUE"...) with the words it asks, a function with
 ;; its words, or (say "TEXT") to the human.  The grammar says just those, in GBNF, the grammars
 ;; of llama.cpp: the sampler gives no other token, so what the model writes is a message,
 ;; whatever it would have liked to write.
 ;;
-;; A verb is (NAME INTERFACE), as (verbs OBJECT) says it; a composition is (NAME ARGS DOC), as
+;; A verb is (NAME INTERFACE), as (verbs OBJECT) says it; a function is (NAME ARGS DOC), as
 ;; (catalog) says it.  The words come in the order they are asked.  A verb is asked at the
 ;; branch that the human said for its object, which is in its INTERFACE as :at: the grammar has
 ;; that branch, and no other.  What a model cannot send is not in the grammar: a verb that
@@ -58,11 +58,11 @@ hide a secret: not usable."
                          (plist-get interface :asks)))))))
 
 (defun messo-grammar-args (args)
-  "The words of a composition of ARGS: (REQUIRED OPTIONAL), or nil if it has none.
-A composition with &rest, &body or &key has words without names, and none."
-  (unless (seq-intersection args '(&rest &body &key))
-    (list (seq-take-while (lambda (arg) (not (eq arg '&optional))) args)
-          (cdr (memq '&optional args)))))
+  "The words of a function of ARGS: (REQUIRED OPTIONAL), or nil if it has none.
+ARGS are (&key WORD... (WORD DEFAULT)...), as the catalog says them; a word
+with a default may be left out."
+  (pcase args
+    (`(&key . ,words) (list (seq-filter #'symbolp words) (seq-map #'car (seq-filter #'consp words))))))
 
 (defun messo-grammar--literal (text)
   "TEXT as a literal of GBNF."
@@ -248,13 +248,13 @@ the declarations TYPES."
    "\n")
   "The rules every grammar has: the words to the human, a string, a thought.")
 
-(defun messo-grammar (verbs compositions &optional think)
-  "The grammar of the messages to VERBS and COMPOSITIONS, in GBNF.
-VERBS are (NAME INTERFACE), COMPOSITIONS (NAME ARGS DOC).  With THINK, a
+(defun messo-grammar (verbs functions &optional think)
+  "The grammar of the messages to VERBS and FUNCTIONS, in GBNF.
+VERBS are (NAME INTERFACE), FUNCTIONS (NAME ARGS DOC).  With THINK, a
 thought between <think> and </think> comes before the message."
   (let* ((verbs (seq-filter #'messo-grammar-usable-p verbs))
-         (compositions (seq-filter (lambda (composition) (messo-grammar-args (nth 1 composition)))
-                                   compositions))
+         (functions (seq-filter (lambda (function) (messo-grammar-args (nth 1 function)))
+                                   functions))
          (verb-rules
           (seq-map-indexed
            (pcase-lambda (`(,name ,interface) index)
@@ -276,21 +276,21 @@ thought between <think> and </think> comes before the message."
                       (push rule seen)
                       (push (messo-grammar--sum-rule object types declaration) rules))))))
             (reverse rules)))
-         (composition-rules
+         (function-rules
           (seq-map-indexed
            (pcase-lambda (`(,name ,args . ,_) index)
              (pcase-let ((`(,required ,optional) (messo-grammar-args args)))
-               (messo-grammar--rule (format "composition-%d" index)
+               (messo-grammar--rule (format "function-%d" index)
                                     (messo-grammar--literal (format "(%s" name))
                                     required optional)))
-           compositions))
+           functions))
          (alternatives (append '("say" "ask")
                                (seq-map-indexed (lambda (_ index) (format "verb-%d" index)) verbs)
-                               (seq-map-indexed (lambda (_ index) (format "composition-%d" index))
-                                                compositions))))
+                               (seq-map-indexed (lambda (_ index) (format "function-%d" index))
+                                                functions))))
     (string-join (append (list (if think "root ::= think message" "root ::= message")
                                (concat "message ::= " (string-join alternatives " | ")))
-                         verb-rules sum-rules composition-rules
+                         verb-rules sum-rules function-rules
                          (list messo-grammar--common))
                  "\n")))
 

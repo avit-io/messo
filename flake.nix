@@ -28,7 +28,7 @@
         (pkgs.extend self.overlays.default).emacs-nox.pkgs.withPackages (epkgs: [ epkgs.messo ]);
 
       # bin/messo, with curl and, if given, a concione: the one `concione.lib.gateway' made
-      # with a catalog and compositions.  Without it, messo finds concione on the path.
+      # with a catalog and functions.  Without it, messo finds concione on the path.
       lib.messo = pkgs: { concione ? null }:
         sinopia.lib.giornata pkgs {
           name = "messo";
