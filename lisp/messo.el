@@ -100,24 +100,27 @@ The verbs of an object that is not here are not asked, nor given to the model."
 
 (defun messo-leash (plan allowed)
   "PLAN, where each effect that ALLOWED refuses is not done.
-ALLOWED takes an effect that reads, runs or writes, and says whether it may be
-done.  One that may not is said, and the plan leaves there with 1.  The plans
-that the readings go on with are held in the same way."
+ALLOWED takes an effect and says whether it may be done.  It is asked of every
+effect but those that only say something or end the plan: also of one that
+was not there when this was written.  One that may not be done is said, and
+the plan leaves there with 1.  The plans that the effects go on with are held
+in the same way."
   ;; `cond', not `pcase', so that `next' is a tail call: see `sinopia-effect--fold'.
   (named-let next ((rest plan) (done nil))
     (let* ((effect (car rest))
-           (tag (car-safe effect)))
+           (tag (car-safe effect))
+           (what (car-safe (cdr-safe effect)))
+           (k (car-safe (cdr-safe (cdr-safe effect)))))
       (cond ((null rest) (reverse done))
-            ((and (memq tag '(read ask run live write)) (not (funcall allowed effect)))
+            ((and (not (memq tag '(out say exit))) (not (funcall allowed effect)))
              (append (reverse done)
                      (messo--fail (format "messo: refused, it acts only through concione: %s %S"
-                                          tag (if (eq tag 'write) (nth 1 effect)
-                                                (messo--argv (nth 1 effect)))))))
-            ((memq tag '(read ask run live))
-             (pcase-let ((`(,_ ,what ,k) effect))
-               (next (cdr rest)
-                     (cons (list tag what (lambda (result) (messo-leash (funcall k result) allowed)))
-                           done))))
+                                          tag (if (eq tag 'write) what (messo--argv what))))))
+            ;; An effect that goes on is (TAG WHAT K): what K makes of the answer is held.
+            ((functionp k)
+             (next (cdr rest)
+                   (cons (list tag what (lambda (result) (messo-leash (funcall k result) allowed)))
+                         done)))
             (t (next (cdr rest) (cons effect done)))))))
 
 (defun messo--curl (options)

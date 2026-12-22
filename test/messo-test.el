@@ -397,6 +397,55 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
     (should-not (funcall allowed (sinopia-effect-ask '("curl" "https://elsewhere.example") #'ignore)))
     (should (funcall allowed (sinopia-effect-write "/s.eld" "x")))))
 
+;; The effects of Sinopia are taken from its sum, not from a list written here: one that is
+;; added there is asked of the leash here, on the day it is added.
+
+(defun messo-test--effect (tag what)
+  "The effect of the constructor TAG of WHAT, as the leash sees it.
+What it carries last, text or what it goes on with, is a function that gives
+the plan that writes where messo may not: so what follows it is seen too."
+  (list tag what (lambda (_) (list (sinopia-effect-write "/etc/passwd" "x")))))
+
+(defun messo-test--held-p (tag plan)
+  "Whether PLAN, done, was refused an effect of TAG, and ended there.
+Nothing was written, and nothing printed after it."
+  (pcase-let ((`(,out ,err ,code ,files)
+               (sinopia-effect-denote plan '(:commands ((("ok") . (ok ""))) :person ("yes")
+                                             :files (("ok" . ""))))))
+    (and (equal code 1)
+         (equal out "")
+         ;; Not at the beginning: the question of a person is said before it.
+         (string-search (format "messo: refused, it acts only through concione: %s \"no\"\n" tag) err)
+         (equal files '(("ok" . ""))))))
+
+(defconst messo-test--acting
+  (seq-remove (lambda (tag) (memq tag '(out say exit)))
+              (seq-map #'car (sinopia-card-intros sinopia-effect)))
+  "The constructors of the effects that do more than say something or end the plan.")
+
+(seq-do
+ #'sinopia-law-ert
+ (list
+  (sinopia-law 'messo-the-leash-refuses-every-effect-it-does-not-allow
+               "Whatever is not allowed is refused: every effect, but what only says or ends."
+               (list (sinopia-gen-element messo-test--acting))
+               (lambda (tag)
+                 (messo-test--held-p
+                  tag (messo-leash (list (messo-test--effect tag "no") (sinopia-effect-out "after"))
+                                   #'ignore))))
+  (sinopia-law 'messo-the-leash-holds-what-follows-an-answer
+               "What follows an effect that is allowed is held too, however deep."
+               (list (sinopia-gen-list (sinopia-gen-element (remq 'write messo-test--acting)))
+                     (sinopia-gen-element messo-test--acting))
+               (lambda (allowed refused)
+                 ;; Allowed one inside the other, and inside the last what is not.
+                 (let ((plan (seq-reduce (lambda (inside tag) (list (list tag "ok" (lambda (_) inside))))
+                                         (reverse allowed)
+                                         (list (messo-test--effect refused "no")
+                                               (sinopia-effect-out "after")))))
+                   (messo-test--held-p
+                    refused (messo-leash plan (lambda (effect) (equal (nth 1 effect) "ok")))))))))
+
 ;;;; The script
 
 (ert-deftest messo-a-wrong-call-is-2 ()
