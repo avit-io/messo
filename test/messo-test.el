@@ -400,11 +400,19 @@ The model writes ANSWERS, one a request, in order; FILES are there before."
 ;; The effects of Sinopia are taken from its sum, not from a list written here: one that is
 ;; added there is asked of the leash here, on the day it is added.
 
-(defun messo-test--effect (tag what)
-  "The effect of the constructor TAG of WHAT, as the leash sees it.
-What it carries last, text or what it goes on with, is a function that gives
-the plan that writes where messo may not: so what follows it is seen too."
-  (list tag what (lambda (_) (list (sinopia-effect-write "/etc/passwd" "x")))))
+(defun messo-test--what (tag word)
+  "What an effect of the constructor TAG is about, for WORD: a command or a name."
+  (if (memq tag '(ask run live)) (list word) word))
+
+(defun messo-test--effect (tag word then)
+  "The effect of the constructor TAG about WORD, that goes on with the plan THEN.
+A write goes on with nothing: it keeps a text in WORD."
+  (if (eq tag 'write)
+      (sinopia-effect-write word "x")
+    (list tag (messo-test--what tag word) (lambda (_) then))))
+
+(defconst messo-test--elsewhere (list (sinopia-effect-write "/etc/passwd" "x"))
+  "The plan that writes where messo may not.")
 
 (defun messo-test--held-p (tag plan)
   "Whether PLAN, done, was refused an effect of TAG, and ended there.
@@ -415,7 +423,9 @@ Nothing was written, and nothing printed after it."
     (and (equal code 1)
          (equal out "")
          ;; Not at the beginning: the question of a person is said before it.
-         (string-search (format "messo: refused, it acts only through concione: %s \"no\"\n" tag) err)
+         (string-search (format "messo: refused, it acts only through concione: %s %S\n"
+                                tag (messo-test--what tag "no"))
+                        err)
          (equal files '(("ok" . ""))))))
 
 (defconst messo-test--acting
@@ -431,7 +441,8 @@ Nothing was written, and nothing printed after it."
                (list (sinopia-gen-element messo-test--acting))
                (lambda (tag)
                  (messo-test--held-p
-                  tag (messo-leash (list (messo-test--effect tag "no") (sinopia-effect-out "after"))
+                  tag (messo-leash (list (messo-test--effect tag "no" messo-test--elsewhere)
+                                         (sinopia-effect-out "after"))
                                    #'ignore))))
   (sinopia-law 'messo-the-leash-holds-what-follows-an-answer
                "What follows an effect that is allowed is held too, however deep."
@@ -439,12 +450,15 @@ Nothing was written, and nothing printed after it."
                      (sinopia-gen-element messo-test--acting))
                (lambda (allowed refused)
                  ;; Allowed one inside the other, and inside the last what is not.
-                 (let ((plan (seq-reduce (lambda (inside tag) (list (list tag "ok" (lambda (_) inside))))
+                 (let ((plan (seq-reduce (lambda (inside tag)
+                                           (list (messo-test--effect tag "ok" inside)))
                                          (reverse allowed)
-                                         (list (messo-test--effect refused "no")
+                                         (list (messo-test--effect refused "no" messo-test--elsewhere)
                                                (sinopia-effect-out "after")))))
                    (messo-test--held-p
-                    refused (messo-leash plan (lambda (effect) (equal (nth 1 effect) "ok")))))))))
+                    refused
+                    (messo-leash plan (pcase-lambda (`(,tag ,what . ,_))
+                                        (equal what (messo-test--what tag "ok"))))))))))
 
 ;;;; The script
 
