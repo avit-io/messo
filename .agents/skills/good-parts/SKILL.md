@@ -15,9 +15,9 @@ matter of taste: do not leave them because in this case it would read better.
 3. **Nothing destructive.** Not `nreverse`, `nconc`, `mapcan`, `delete`, `delq`, `sort`, `setcar`,
    `setcdr`: there is one that builds, as `reverse`, `append`, `seq-mapcat`, `remove`, `remq`,
    `seq-sort`.
-4. **No macros.** Not `defmacro`, `cl-defmacro`, `macrolet`, `cl-macrolet`, `pcase-defmacro`. The
-   two of Sinopia, `sinopia-defdata` and `sinopia-steps`, are there already: do not add others.
-   Those that Emacs has are used as they are.
+4. **No macros**, unless the reason is very strong. Not `defmacro`, `cl-defmacro`, `macrolet`,
+   `cl-macrolet`, `pcase-defmacro`. The only one that has it is `sinopia-defdata`, of Sinopia. Those
+   that Emacs has are used as they are.
 5. **Nor `cl-loop`, `eval`, `defadvice`.** The first is a language of its own; the second loses the
    scope: use a function; for the third there is `advice-add`.
 
@@ -38,8 +38,17 @@ middle of a list, keywords that hold code, names that look like functions and ar
 be explained what is Lisp and what is not, it is wrong. Data that a function reads is fine, as long
 as it is data: no code in it.
 
-If you think that this once a macro is needed, do not write it. Say what the function looks like,
-what the macro would add, and ask the user. If the answer is yes, its name goes in
+**When the reason is strong enough.** A macro has to do both:
+
+- it saves a great many lines, in many places that are there today, not in one to come;
+- who has never seen it understands it at once, without its commentary.
+
+`sinopia-steps` wrote `use` of Gleam in place of nested `lambda`: it saved some indentation, and
+its words were not Emacs Lisp. It was taken away. So a nicer syntax, or one that another language
+has, is no reason.
+
+If you think that a macro does both, still do not write it. Show the code with functions and the
+code with the macro, count the lines, and ask the user. If the answer is yes, its name goes in
 `sinopia-good-parts-macros`, in Sinopia, with the reason.
 
 ## Before saying it is done
