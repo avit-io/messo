@@ -3,12 +3,21 @@
 
   inputs.sinopia.url = "github:avit-io/sinopia";
   inputs.nixpkgs.follows = "sinopia/nixpkgs";
+  # Taccuino: the skills taken from others, written in .agents/skills and checked. It has no inputs.
+  inputs.taccuino.url = "github:avit-io/taccuino";
 
-  outputs = { self, nixpkgs, sinopia }:
+  outputs = { self, nixpkgs, sinopia, taccuino }:
     let
       # ponytail: x86_64-linux only, like Sinopia and concione; genAttrs over systems when needed.
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; overlays = [ self.overlays.default ]; };
+
+      # The skills for who works here, those of Sinopia: how code is written, and how it is changed.
+      # nix run .#skills writes them in .agents/skills.
+      skills = taccuino.lib.compose pkgs {
+        root = ./.;
+        from = { inherit (sinopia.lib.skills) good-parts law-first refactoring; };
+      };
     in
     {
       # Messo as a package of every Emacs: (require 'messo), and M-x messo.
@@ -40,9 +49,14 @@
       packages.${system} = {
         default = self.lib.messo pkgs { };
         emacs = pkgs.emacs-nox.pkgs.messo;
+        # nix run .#skills → the skills of others, as flake.lock has them, in .agents/skills
+        skills = skills.program;
       };
 
       checks.${system} = {
+        # The skills in the repository are those of flake.lock.
+        skills = skills.check;
+
         # No warning is let through, and the laws as tests.
         lisp = pkgs.runCommand "messo-test-lisp"
           { nativeBuildInputs = [ (self.lib.emacs pkgs) ]; } ''
